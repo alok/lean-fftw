@@ -60,3 +60,11 @@ Constraints, never traded for speed: every emitted block passes the proved check
 plan used is bit-exact against `refTransform` where the reference is feasible, and the L2
 error against a high-precision DFT stays within 1.1× of the error before.
 Comparison with FFTW 3.3.10 (AVX-512 build) is reported for the same sizes.
+
+### Addendum, 03:35 UTC, before any kernel was timed
+
+Kernel variants: the 8 instruction orders of `schedOrders` × `foldLimit` 1, 2 × constants in
+registers or not (32 per kernel), each through the proved checker. Development kernels:
+`dit` 8, 16, 12, 7; `ditlast` 16, 9; `leaf` 16. **Held-out kernels:** `dit` 32, 4, 15, 13;
+`ditlast` 8, 32, 5; `leaf` 8, 32. Score of a measure on a kernel: time of the variant it likes
+best over the time of the fastest variant (regret), and Spearman over the 32 variants.
