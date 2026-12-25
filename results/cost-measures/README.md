@@ -23,3 +23,5 @@ Emerald Rapids virtual machine, 4 cores, 2026-12-24/25. Times in ns unless noted
 * `ab/larger-passes-*.txt`: the follow-up on passes of 20 and 25 points (`r25`) against the state before
   it (`new`), and against FFTW.
 * `ab/final.txt`: the final version (`final`) against `9e0c50a` (`old`).
+* `ab/mixed-blocking*.txt`: cache blocking for mixed radices (`final` without, `blk` with).
+* `ab/second-cpu*.txt`: the builds `old`, `plan`, `new` and `blk` on a second processor.

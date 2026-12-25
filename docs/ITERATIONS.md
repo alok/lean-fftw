@@ -414,3 +414,6 @@ Declared, measured and scored in [COST_MEASURES.md](COST_MEASURES.md).
   kernels timed alone (transforms 1.5 % slower), 2 MB pages, random operand orders.
 * **Follow-up, passes of 20 and 25 points** and 32 for sizes that are not powers of two: six held-out
   sizes from 15000 to 1000000 take 0.903 [0.892, 0.915] of the time.
+* **Follow-up, cache blocking for sizes that are not powers of two:** the planner now also tries it on the
+  best plans that allow it. Eight held-out sizes take 0.969 [0.959, 0.982] of the time, 40320 0.955.
+* On a second processor the planner's gain holds; the timed instruction orders gain nothing on average.

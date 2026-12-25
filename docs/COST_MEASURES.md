@@ -270,8 +270,8 @@ was compiled for the M4, not executed there.
 * FFTW's own test set (`tools/bigcheck.py`, libbench2 `--verify`): 50,702 of 50,702 problems pass and the
   30 that must be rejected are rejected, as for i12. The Lean-compiled backend: 1,770 plans bit for
   bit.
-* The orders were timed on one processor model. Whether they are the best ones on other AVX-512
-  machines is not known.
+* The orders were timed on one processor model. On a second one they gain nothing on average (last
+  section).
 * The proofs were rebuilt later, on the final version: see the end.
 
 ## Answer
@@ -391,3 +391,39 @@ machine had been moved to another processor in the meantime (family 6, model 167
 504 MiB of shared cache), and single sizes had intervals as wide as 0.7 to 1.5.
 Declared before the deciding run: 30 rounds, one process at a time, and the lower quartile
 of the rounds instead of the median, since a disturbance only ever adds time. Its interval counts.
+
+### Result: kept
+
+| N | before (µs) | with the change (µs) | ratio | 95 % |
+|---:|---:|---:|---:|---|
+| 8640 | 12.0 | 11.9 | 0.993 | [0.983, 1.012] |
+| 20160 | 31.9 | 31.9 | 1.000 | [0.997, 1.003] |
+| 34560 | 58.7 | 58.0 | 0.988 | [0.961, 1.007] |
+| 48384 | 104.2 | 101.2 | 0.970 | [0.961, 0.980] |
+| 64512 | 160.3 | 158.0 | 0.986 | [0.958, 1.015] |
+| 80640 | 229 | 216 | 0.945 | [0.927, 0.957] |
+| 110880 | 381 | 380 | 0.998 | [0.960, 1.024] |
+| 161280 | 605 | 532 | 0.881 | [0.847, 0.969] |
+| **geometric mean, 8 held-out sizes** | | | **0.969** | [0.959, 0.982] |
+| 40320 (the reason for the change) | 76.8 | 73.3 | 0.955 | [0.946, 0.978] |
+
+Planning time: 1.022 [1.015, 1.032]. 110880 has too few factors 2 to be blocked. (The medians of the
+same rounds give 0.964 [0.935, 0.996] before the last few rounds were in.)
+
+## On a second processor
+
+Everything before the last follow-up was tuned and timed on the Emerald Rapids machine. The virtual
+machine then moved to another processor (above), so the same programs were timed there, with nothing
+tuned again (lower quartiles, `ab/second-cpu*.txt`):
+
+| | ratio | 95 % |
+|---|---:|---|
+| final / commit `9e0c50a`, transform time, 8 sizes from 1200 to 131072 | **0.974** | [0.961, 0.979] |
+| final / `9e0c50a`, planning time, the same 8 | **0.140** | [0.138, 0.142] |
+| final / `9e0c50a`, planning time, 10 sizes with 40320 and 524288 (medians of 5 rounds) | 0.092 | [0.090, 0.101] |
+| timed instruction orders / allocator's orders, transform time, 8 sizes | 0.997 | [0.987, 1.001] |
+
+* The planner's gain carries over: it measures on the machine it runs on.
+* **The instruction orders do not carry over as a whole.** They win 1.5 to 4 % up to 6000 and lose about
+  4 % at 14400 and 16384. They are fitted to one processor. Choosing them per machine would need
+  the variants in the engine and is not done.
