@@ -408,7 +408,7 @@ of the rounds instead of the median, since a disturbance only ever adds time. It
 | 40320 (the reason for the change) | 76.8 | 73.3 | 0.955 | [0.946, 0.978] |
 
 Planning time: 1.022 [1.015, 1.032]. 110880 has too few factors 2 to be blocked. (The medians of the
-same rounds give 0.964 [0.935, 0.996] before the last few rounds were in.)
+same rounds give 0.965 [0.935, 0.998].)
 
 ## On a second processor
 
