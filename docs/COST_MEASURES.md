@@ -382,3 +382,8 @@ Development sizes: 10368, 30240, 36960, 45360, 50400, 55440, 65520, 75600. Held-
 before: 8640, 20160, 34560, 48384, 64512, 80640, 110880, 161280. 40320 is reported apart. Kept only if the
 upper end of the 95 % interval of the held-out geometric mean (with / without) is below 1 and planning
 time grows by at most a quarter.
+
+First run (14 rounds, three processes at a time): 1.001 [0.946, 1.100], undecided. The machine had
+been restarted and was much noisier than before (intervals of single sizes up to 0.7 to 1.5).
+Declared before the deciding run: 30 rounds, one process at a time, and the lower quartile
+of the rounds instead of the median, since a disturbance only ever adds time. Its interval counts.

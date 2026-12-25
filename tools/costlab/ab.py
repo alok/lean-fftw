@@ -48,7 +48,10 @@ def run(out, rounds, cpus, sizes, impls):
 
 
 def med(v):
+    """The median, or the lower quartile with QUARTILE=1 in the environment (for noisy machines)."""
     v = sorted(v)
+    if os.environ.get("QUARTILE"):
+        return v[(len(v) - 1) // 4]
     k = len(v) // 2
     return v[k] if len(v) % 2 else (v[k - 1] + v[k]) / 2
 
