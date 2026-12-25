@@ -92,6 +92,51 @@ def phases (N : Nat) : IO UInt32 := do
   if inp.size + out.size == 0 then return 1
   return 0
 
+/-- `where N`: the same for the search by parts, first step (plans without blocking). -/
+def whereMain (N : Nat) : IO UInt32 := do
+  let inp := zeros (2 * N + 8)
+  let out := zeros (2 * N + 16)
+  let ia := (addr inp + 63) / 64 * 64
+  let oa := (addr out + 63) / 64 * 64
+  let mut last ← IO.monoNanosNow
+  let base := baseTable N true
+  if base.size == 0 then return 1
+  let mut log := ""
+  let ms (a b : Nat) : String := toString ((b - a).toFloat / 1e6)
+  let t ← IO.monoNanosNow; log := log ++ s!"base {ms last t}"; last := t
+  let cs := pruneParts N (enumerate N)
+  if cs.size == 0 then return 1
+  let t ← IO.monoNanosNow; log := log ++ s!" enumerate({cs.size}) {ms last t}"; last := t
+  let nk := cs.foldl (fun n c => n + (c.parts N).length) 0
+  if nk == 0 then return 1
+  let t ← IO.monoNanosNow; log := log ++ s!" keys({nk}) {ms last t}"; last := t
+  let mut seen : Std.HashSet PartKey := {}
+  let mut tabs : Tables := {}
+  let mut a := 0; let mut b := 0; let mut d := 0; let mut e := 0
+  for c in cs do
+    let ks := c.parts N
+    if ks.all seen.contains then continue
+    let t0 ← IO.monoNanosNow
+    tabs := addTables N base tabs c
+    if tabs.size == 1000000 then return 1
+    let t1 ← IO.monoNanosNow
+    let some src := srcOf N true false base tabs c | continue
+    if src.blobs.size == 1000000 then return 1
+    let t2 ← IO.monoNanosNow
+    let ps := splitSrc src ks.length
+    let mut plans := #[]
+    for (k, p) in ks.zip ps.toList do
+      if !seen.contains k then
+        seen := seen.insert k; plans := plans.push (← p.build false)
+    let t3 ← IO.monoNanosNow
+    for _ in [0:2] do
+      for p in plans do discard <| timeQuick p ia oa 2 1e-4
+    let t4 ← IO.monoNanosNow
+    a := a + (t1 - t0); b := b + (t2 - t1); d := d + (t3 - t2); e := e + (t4 - t3)
+  IO.println s!"N={N} ms: {log} parts({seen.size}): tables({tabs.size}) {ms 0 a} src {ms 0 b} build {ms 0 d} time {ms 0 e}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
 def candsMain (N : Nat) (full : Bool) : IO UInt32 := do
   let base := baseTable N true
   for c in space N full do
@@ -127,6 +172,47 @@ def timeMain (N rounds : Nat) (tmin : Float) (seed : Nat) (full : Bool) (keep : 
   if inp.size + out.size == 0 then return 1
   return 0
 
+partial def key : PNode → String
+  | .kern fn args => s!"{fn}({",".intercalate (args.toList.map fun | .imm v => toString v | .blob _ => "t")})"
+  | .loop c a b d _ ch _ => s!"[{c},{a},{b},{d}:{"+".intercalate (ch.toList.map key)}]"
+  | .copyIn _ _ ch => key ch
+
+def topNodes (src : PlanSrc) : Array PNode :=
+  match src.root with | .loop 1 _ _ _ _ ch _ => ch | n => #[n]
+
+/-- `passes N ROUNDS TMIN_US [SPACE]`: time every distinct part (pass, or phase of a blocked plan) of the
+candidates by itself: `key | ns per round`; then, on lines starting with `P`, the parts of each
+candidate. -/
+def passesMain (N rounds : Nat) (tmin : Float) (full : Bool) : IO UInt32 := do
+  let base := baseTable N true
+  let inp := zeros (2 * N + 1024)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  let mut ids : Std.HashMap String Nat := {}
+  let mut parts : Array PlanSrc := #[]
+  for c in space N full do
+    let some src := mkPlan N true c.rs c.mode c.T c.Q false base false c.pf | continue
+    let mut ks : List Nat := []
+    for n in topNodes src do
+      let k := key n
+      if !ids.contains k then
+        let (n', bs) := isolate n #[]
+        ids := ids.insert k parts.size
+        parts := parts.push { root := .seq #[n'], blobs := bs.map (src.blobs[·]!) }
+      ks := ks ++ [ids.getD k 0]
+    IO.println s!"P {N} {label c} {" ".intercalate (ks.map toString)}"
+  let mut ts : Array (Array Float) := parts.map fun _ => #[]
+  for _ in [0:rounds] do
+    for i in [0:parts.size] do
+      let p ← parts[i]!.build false
+      let t ← timePlan p ia oa 3 tmin
+      ts := ts.modify i (·.push (t * 1e9))
+  for (k, i) in ids.toList do
+    IO.println s!"{N} {i} {k} {" ".intercalate (ts[i]!.toList.map toString)}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
 def kernels (pre : String) : IO UInt32 := do
   match engineFile (only := (·.startsWith pre)) with
   | .error e => IO.eprintln e; return 1
@@ -154,9 +240,11 @@ def emitMain (out pre : String) (rules : List String) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["phases", n] => phases n.toNat!
+  | ["where", n] => whereMain n.toNat!
   | "cands" :: n :: sp => candsMain n.toNat! (sp.head? == some "full")
   | "kernels" :: pre => kernels (pre.headD "")
   | "emit" :: out :: pre :: rules => emitMain out pre rules
+  | "passes" :: n :: r :: us :: sp => passesMain n.toNat! r.toNat! (us.toNat!.toFloat * 1e-6) (sp.head? == some "full")
   | "time" :: n :: r :: us :: seed :: rest =>
       timeMain n.toNat! r.toNat! (us.toNat!.toFloat * 1e-6) seed.toNat! (rest.head? == some "full")
         ((rest.getD 1 "100").toNat!)

@@ -51,6 +51,8 @@ def cosSinFixed (θ : Nat) : Nat × Nat := Id.run do
   let mut tc : Nat := one   -- current cos term magnitude θ^(2j)/(2j)!
   let mut ts : Nat := θ     -- current sin term magnitude θ^(2j+1)/(2j+1)!
   for j in [1:40] do
+    -- the terms only shrink: once both are zero, so are all later ones
+    if tc == 0 && ts == 0 then break
     tc := fmul tc θ2 / ((2 * j - 1) * (2 * j))
     ts := fmul ts θ2 / ((2 * j) * (2 * j + 1))
     if j % 2 == 1 then
@@ -131,6 +133,50 @@ def cosSin2Pi (k n : Nat) : Float × Float := cosSin2PiWith (smallAt n) k n
 def cosSin2PiTable (n : Nat) : Array (Float × Float) :=
   let g := Nat.gcd 8 n
   let memo : Array (Float × Float) := (Array.range (n / g + 1)).map fun i => smallAt n (g * i)
+  (Array.range n).map fun m => cosSin2PiWith (fun num => memo.getD (num / g) (1.0, 0.0)) m n
+
+/-! ## The same table, faster
+
+`cosSin2PiTableFast n` has the same entries as `cosSin2PiTable n`: tested bit for bit
+(`asm_test tw`), not proved. It evaluates the series only at `O(√n)` angles and gets the others
+from `cos (a + b)` and `sin (a + b)`, still with `precBits` bits. The result differs from
+the series by the roundings of a few dozen fixed-point products, far less than
+`2^guardBits` units; an entry closer than that to a point where rounding to binary64 jumps
+is evaluated by the series, so that both round to the same double. -/
+
+/-- See `cosSin2PiTableFast`. -/
+def guardBits : Nat := 20
+
+/-- Can `v`, or a value less than `2^guardBits` away from it, round to another double than
+`v`? (`fixedToFloat` jumps where the bits below the significand are one half.) -/
+def nearJump (v : Nat) : Bool :=
+  let lg := Nat.log2 v
+  if lg < 52 + guardBits + 2 then v != 0 else
+    let sh := lg - 52
+    let r := v - ((v >>> sh) <<< sh)
+    let half := 1 <<< (sh - 1)
+    (if r ≥ half then r - half else half - r) ≤ 1 <<< guardBits
+
+/-- The values `smallAt n (g * i)`, `i ≤ m`. -/
+def smallTable (n g m : Nat) : Array (Float × Float) := Id.run do
+  let b := 1 <<< ((Nat.log2 (m + 1) + 1) / 2)
+  let at' (i : Nat) : Nat × Nat := cosSinFixed (angleFixed (g * i) (8 * n))
+  let fine := (Array.range b).map at'
+  let mut out := Array.emptyWithCapacity (m + 1)
+  for q in [0:m / b + 1] do
+    let (cq, sq) := at' (q * b)
+    for j in [0:min b (m + 1 - q * b)] do
+      let (cj, sj) := fine[j]!
+      let c := (cq * cj - sq * sj) >>> precBits
+      let s := (sq * cj + cq * sj) >>> precBits
+      out := out.push (if nearJump c || nearJump s then smallAt n (g * (q * b + j))
+        else (fixedToFloat c, fixedToFloat s))
+  return out
+
+@[inherit_doc guardBits]
+def cosSin2PiTableFast (n : Nat) : Array (Float × Float) :=
+  let g := Nat.gcd 8 n
+  let memo := smallTable n g (n / g)
   (Array.range n).map fun m => cosSin2PiWith (fun num => memo.getD (num / g) (1.0, 0.0)) m n
 
 end LeanFFTW.Trig

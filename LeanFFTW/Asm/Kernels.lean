@@ -1229,6 +1229,10 @@ def addrFn : Array Instr := #[.lea .rax (Mem.b .rdi 24), .ret]
 def zeroFn : Array Instr :=
   #[.mov .rcx (.reg .rsi), .mov .rax (.imm 0), .repStosq, .mov .rdi (.imm 0), .jmp "lfa_ok_unit@PLT"]
 
+/-- `lfa_poke(p, v)`, called from Lean as an `IO Unit`: store the word `v` at address `p`. -/
+def pokeFn : Array Instr :=
+  #[.store (Mem.b .rdi) .rsi, .mov .rdi (.imm 0), .jmp "lfa_ok_unit@PLT"]
+
 /-- `lfa_calib(n)`, called from Lean as an `IO Unit`: `n` times a chain of 8 fused
 multiply-adds on 512-bit registers, each waiting for the one before. A fused multiply-add
 takes 4 cycles, so one iteration is 32 cycles: timing it gives the clock rate the processor
@@ -1392,6 +1396,7 @@ def engineFile (opts : String → GenOpts := fun _ => {})
   f := f.addRaw "lfa_run" runFn
   f := f.addRaw "lfa_addr" addrFn
   f := f.addRaw "lfa_zero" zeroFn
+  f := f.addRaw "lfa_poke" pokeFn
   f := f.addRaw "lfa_calib" calibFn
   f := f.addRaw "lfa_loop_range" loopRangeFn
   f := f.addRaw "lfa_worker" workerFn

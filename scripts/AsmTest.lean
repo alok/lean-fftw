@@ -419,6 +419,26 @@ def mixedMain (args : List String) : IO UInt32 := do
   IO.println s!"{sizes.length} sizes, {n} plans checked, {bad} failures"
   return if bad == 0 then 0 else 1
 
+/-- `tw N …`: `Trig.cosSin2PiTableFast N` against the definition, bit for bit. -/
+def twMain (args : List String) : IO UInt32 := do
+  let mut bad := 0
+  for N in args.map String.toNat! do
+    let t0 ← IO.monoMsNow
+    let a := Trig.cosSin2PiTableFast N
+    if a.size != N then bad := bad + 1
+    let t1 ← IO.monoMsNow
+    let b := Trig.cosSin2PiTable N
+    let mut d := 0
+    for i in [0:N] do
+      if a[i]!.1.toBits != b[i]!.1.toBits || a[i]!.2.toBits != b[i]!.2.toBits then d := d + 1
+    let t2 ← IO.monoMsNow
+    let near := (List.range (N / Nat.gcd 8 N + 1)).countP fun i =>
+      let (c, s) := Trig.cosSinFixed (Trig.angleFixed (Nat.gcd 8 N * i) (8 * N))
+      Trig.nearJump c || Trig.nearJump s
+    IO.println s!"N={N}: {d} differences, {near} entries by the series; fast {t1 - t0} ms, definition {t2 - t1} ms"
+    bad := bad + d
+  return if bad == 0 then 0 else 1
+
 /-- `twdump N …`: the twiddle base table of each `N`, both directions, as the bits of its
 doubles (`N fwd m re im`), for `tools/twcheck.py`. -/
 def twdumpMain (args : List String) : IO UInt32 := do
@@ -460,6 +480,7 @@ def calibMain : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if args.head? == some "calib" then return ← calibMain
   if args.head? == some "ports" then return ← portsMain args.tail
+  if args.head? == some "tw" then return ← twMain args.tail
   if args.head? == some "twdump" then return ← twdumpMain args.tail
   if args.head? == some "mixed" then return ← mixedMain args.tail
   if args.head? == some "one" then return ← oneMain args.tail

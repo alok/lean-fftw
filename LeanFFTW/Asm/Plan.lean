@@ -52,12 +52,15 @@ inductive Blob where
   | words (a : Array UInt64)
   /-- uninitialized working memory -/
   | space (bytes : Nat)
+  /-- a table outside the plan, at address `a`: it must stay alive while the plan is used -/
+  | ext (a : USize)
   deriving Inhabited
 
 def Blob.words? : Blob → Nat
   | .floats a => a.size
   | .words a => a.size
   | .space b => (b + 7) / 8
+  | .ext _ => 0
 
 structure PlanSrc where
   root : PNode
@@ -73,20 +76,20 @@ partial def PNode.size : PNode → Nat
 def wordOfInt (v : Int) : UInt64 := UInt64.ofNat (v % (2 ^ 64 : Int)).toNat
 
 /-- The records of a tree whose root is at word `pos`; `blobPos i` is the word at which
-table `i` starts. Unknown function names give `none`. -/
-partial def PNode.emit (blobPos : Nat → Nat) (pos : Nat) : PNode → Option (Array UInt64)
+table `i` starts, counted from the start of the plan. Unknown function names give `none`. -/
+partial def PNode.emit (blobPos : Nat → Int) (pos : Nat) : PNode → Option (Array UInt64)
   | .kern fn args => do
       let idx ← fnIndex[fn]?
       let ws := args.map fun
         | .imm v => wordOfInt v
-        | .blob i => wordOfInt (8 * ((blobPos i : Int) - pos))
+        | .blob i => wordOfInt (8 * (blobPos i - pos))
       return #[UInt64.ofNat idx] ++ ws
   | .loop count dIn dOut dCol tab ch par => do
       let idx ← fnIndex[if par then "lfa_ploop" else "lfa_loop"]?
       let hdr := 8 + ch.size + (if tab.isSome then 0 else 1)
       -- without a table, the table pointer stays on a zero word of the record
       let (tabOff, tabStep) : Int × Int := match tab with
-        | some i => (8 * ((blobPos i : Int) - pos), 8)
+        | some i => (8 * (blobPos i - pos), 8)
         | none => (8 * (8 + ch.size), 0)
       let mut offs : Array UInt64 := #[]
       let mut body : Array UInt64 := #[]
@@ -100,36 +103,50 @@ partial def PNode.emit (blobPos : Nat → Nat) (pos : Nat) : PNode → Option (A
              (if tab.isSome then #[] else #[0]) ++ body
   | .copyIn bytes buf ch => do
       let idx ← fnIndex["lfa_copyin"]?
-      return #[UInt64.ofNat idx, UInt64.ofNat bytes, wordOfInt (8 * ((blobPos buf : Int) - pos)), 32] ++
+      return #[UInt64.ofNat idx, UInt64.ofNat bytes, wordOfInt (8 * (blobPos buf - pos)), 32] ++
              (← ch.emit blobPos (pos + 4))
 
 /-- Word positions of the tables: after the records, each on a 64-byte boundary when the
-memory starts at an address `≡ 8·phase (mod 64)`. Returns the positions and the total. -/
+memory starts at an address `≡ 8·phase (mod 64)`; working memory comes last, so that it is not
+written when the plan is made. Returns the positions and the total. -/
 def PlanSrc.layout (p : PlanSrc) (phase : Nat) : Array Nat × Nat := Id.run do
   let up (n : Nat) : Nat := n + (8 - (n + phase) % 8) % 8
   let mut pos := up p.root.size
-  let mut out : Array Nat := #[]
-  for b in p.blobs do
-    out := out.push pos
-    pos := up (pos + b.words?)
+  let mut out : Array Nat := Array.replicate p.blobs.size 0
+  for work in [false, true] do
+    for i in [0:p.blobs.size] do
+      let b := p.blobs[i]!
+      if (b matches .space _) == work then
+        out := out.set! i pos
+        pos := up (pos + b.words?)
   return (out, pos)
 
 /-- Words a plan needs, for any phase. -/
 def PlanSrc.capacity (p : PlanSrc) : Nat := (p.layout 0).2 + 8 * (p.blobs.size + 2)
 
-/-- Write the plan into `mem` (empty, with enough capacity). The root record is at word 0. -/
-def PlanSrc.fill (p : PlanSrc) (phase : Nat) (mem : FloatArray) : Option FloatArray := do
-  let (bpos, _) := p.layout phase
-  let recs ← p.root.emit (bpos.getD · 0) 0
+/-- Write the plan into `mem` (empty, at address `a`, with enough capacity). The root record is
+at word 0. Also returns the words of the records that a `Float` cannot carry (the bits of a
+NaN: a negative offset, to a table outside the plan at a lower address), with their places. -/
+def PlanSrc.fill (p : PlanSrc) (a : Nat) (mem : FloatArray) :
+    Option (FloatArray × Array (Nat × UInt64)) := do
+  let (bpos, _) := p.layout ((a / 8) % 8)
+  let pos (i : Nat) : Int := match p.blobs[i]? with
+    | some (.ext e) => ((e.toNat : Int) - a) / 8
+    | _ => (bpos.getD i 0 : Nat)
+  let recs ← p.root.emit pos 0
   let mut mem := mem
-  for w in recs do mem := mem.push (Float.ofBits w)
+  let mut raw : Array (Nat × UInt64) := #[]
+  for w in recs do
+    if (w >>> 52) &&& 0x7ff == 0x7ff then raw := raw.push (mem.size, w)
+    mem := mem.push (Float.ofBits w)
   for i in [0:p.blobs.size] do
+    if p.blobs[i]! matches .space _ | .ext _ then continue
     while mem.size < bpos[i]! do mem := mem.push 0.0
     match p.blobs[i]! with
     | .floats a => for j in [0:a.size] do mem := mem.push a[j]!
     | .words a => for w in a do mem := mem.push (Float.ofBits w)
-    | .space _ => pure ()
-  return mem
+    | .space _ | .ext _ => pure ()
+  return (mem, raw)
 
 /-! ## Calling the engine -/
 
@@ -146,6 +163,10 @@ opaque runRaw (mem : @& FloatArray) (root inp out reps : USize) : IO Unit
 /-- Store `n` zero words at address `p`. -/
 @[extern "lfa_zero"]
 opaque zeroRaw (p n : USize) : IO Unit
+
+/-- Store the word `v` at address `p`. -/
+@[extern "lfa_poke"]
+opaque pokeRaw (p : USize) (v : UInt64) : IO Unit
 
 /-- `n` iterations of 32 cycles of 512-bit arithmetic (see `calibFn`). -/
 @[extern "lfa_calib"]
@@ -211,8 +232,9 @@ structure Plan where
 def PlanSrc.build (p : PlanSrc) (inplace : Bool) : IO Plan := do
   let mem := FloatArray.emptyWithCapacity p.capacity
   let a := addr mem
-  let some mem := p.fill ((a.toNat / 8) % 8) mem | throw (IO.userError "plan: unknown kernel")
+  let some (mem, raw) := p.fill a.toNat mem | throw (IO.userError "plan: unknown kernel")
   if addr mem != a then throw (IO.userError "plan: memory moved")
+  for (i, w) in raw do pokeRaw (a + (8 * i).toUSize) w
   return { mem, inplace }
 
 def Plan.run (p : Plan) (inp out : USize) (reps : USize := 1) : IO Unit :=
@@ -222,7 +244,7 @@ def Plan.run (p : Plan) (inp out : USize) (reps : USize := 1) : IO Unit :=
 
 /-- The base twiddle table `ω_N^m`, `m < N`, interleaved. -/
 def baseTable (N : Nat) (fwd : Bool) : FloatArray := Id.run do
-  let tab := Trig.cosSin2PiTable N
+  let tab := Trig.cosSin2PiTableFast N
   let mut out := FloatArray.emptyWithCapacity (2 * N)
   for (c, s) in tab do
     out := (out.push c).push (if fwd then Trig.negZ s else s)
@@ -231,9 +253,10 @@ def baseTable (N : Nat) (fwd : Bool) : FloatArray := Id.run do
 /-- Twiddles of a pass `(R, ns)` in the order the loop reads them: for each vector `v` of 8
 columns, for `r = 1 … R-1`: 8 real parts, 8 imaginary parts, lane `p` being column
 `8v + σ p`. Entry `(r, k)` is `ω_N^(r·k·N/(ns·R))`, as in `passTwiddles`. -/
-def ditTwiddles (base : FloatArray) (N R ns : Nat) : FloatArray := Id.run do
+def ditTwiddles (base : FloatArray) (N R ns : Nat)
+    (t0 : FloatArray := FloatArray.emptyWithCapacity (2 * (R - 1) * ns)) : FloatArray := Id.run do
   let step := N / (ns * R)
-  let mut t := FloatArray.emptyWithCapacity (2 * (R - 1) * ns)
+  let mut t := t0
   for v in [0:ns / 8] do
     for r in [1:R] do
       for part in [0:2] do
@@ -241,13 +264,25 @@ def ditTwiddles (base : FloatArray) (N R ns : Nat) : FloatArray := Id.run do
           t := t.push base[2 * (r * (8 * v + sigma[p]!) * step) + part]!
   return t
 
+/-- Which twiddle table: of the in-place schedule, the Stockham schedule, or the blocked
+Stockham schedule with first radix `R0`; for a pass of radix `R` after `ns`. -/
+inductive TwKey where
+  | dit (R ns : Nat)
+  | stk (R ns : Nat)
+  | bstk (R ns R0 : Nat)
+  deriving DecidableEq, Repr, Inhabited, Hashable
+
+/-- Where plans get their twiddle tables from. -/
+abbrev TwSrc := TwKey → Blob
+
 /-- The plan of the in-place schedule for the radices `rs` (`s ≥ 2` passes, the first 8, 16
 or 32), with the passes below `T` run per group of blocks and the others in chunks of `Q`
 columns (`T = 0`: pass by pass), as in `docs/ITERATIONS.md`. When the places of the leaves
 do not have the form `leafFn` assumes (radices that are not powers of two), the first pass
 is `leafGFn` and the plan is pass by pass. `none` when the schedule does not apply. -/
 def inplacePlan (N : Nat) (fwd : Bool) (rs : Array Nat) (T Q : Nat) (inplace : Bool)
-    (base : FloatArray) (par : Bool := false) (pf : Nat := 0) : Option PlanSrc := do
+    (base : FloatArray) (par : Bool := false) (pf : Nat := 0) (tws : Option TwSrc := none) :
+    Option PlanSrc := do
   let s := rs.size
   guard (s ≥ 2 && T < s)
   let R0 := rs[0]!
@@ -267,7 +302,9 @@ def inplacePlan (N : Nat) (fwd : Bool) (rs : Array Nat) (T Q : Nat) (inplace : B
   let mut tw : Array Nat := #[0]
   for t in [1:s] do
     tw := tw.push blobs.size
-    blobs := blobs.push (.floats (ditTwiddles base N rs[t]! nst[t]!))
+    blobs := blobs.push (match tws with
+      | some f => f (.dit rs[t]! nst[t]!)
+      | none => .floats (ditTwiddles base N rs[t]! nst[t]!))
   let dit (t nb nq : Nat) : PNode :=
     .kern (ditName rs[t]! fwd (t == s - 1))
       #[.imm 0, .blob tw[t]!, .imm (16 * nst[t]!), .imm nb, .imm nq,
@@ -375,10 +412,12 @@ def smallPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (mode : Mode) (inplace : B
 /-- Twiddles of a Stockham pass `(R, ns)` in the order the loop reads them: for each vector
 `v` of 8 columns, for `r = 1 … R-1`: 8 real parts, 8 imaginary parts, lane `p` being column
 `8v + σ p` (zero beyond `ns`). Entry `(r, k)` is `ω_N^(r·k·N/(ns·R))`. -/
-def stkTwiddles (base : FloatArray) (N R ns : Nat) : FloatArray := Id.run do
+def stkTwiddles (base : FloatArray) (N R ns : Nat)
+    (t0 : FloatArray := FloatArray.emptyWithCapacity (16 * (R - 1) * ((ns + 7) / 8))) :
+    FloatArray := Id.run do
   let step := N / (ns * R)
   let nv := (ns + 7) / 8
-  let mut t := FloatArray.emptyWithCapacity (16 * (R - 1) * nv)
+  let mut t := t0
   for v in [0:nv] do
     for r in [1:R] do
       for part in [0:2] do
@@ -394,7 +433,8 @@ def tailMask (tl : Nat) : Int × Int :=
 /-- The plan of the Stockham schedule for the radices `rs` (any product). The passes
 alternate between two buffers; the first reads `in` and the last writes `out`, so
 `in == out` is allowed. -/
-def stockhamPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : Option PlanSrc := do
+def stockhamPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray)
+    (tws : Option TwSrc := none) : Option PlanSrc := do
   let s := rs.size
   guard (s ≥ 1 && rs.all stkRadices.contains)
   let nst : Array Nat := (Array.range (s + 1)).map fun t => passNs rs t
@@ -416,7 +456,9 @@ def stockhamPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : O
         #[src, dst, .imm (16 * NR), .imm (NR / 8), .imm (NR % 8), .imm m0, .imm m1])
     else
       let tw := blobs.size
-      blobs := blobs.push (.floats (stkTwiddles base N R ns))
+      blobs := blobs.push (match tws with
+        | some f => f (.stk R ns)
+        | none => .floats (stkTwiddles base N R ns))
       let (m0, m1) := tailMask (ns % 8)
       nodes := nodes.push (.kern (stkName R fwd)
         #[src, dst, .blob tw, .imm (16 * NR), .imm (16 * ns), .imm (NR / ns), .imm (ns / 8),
@@ -429,11 +471,13 @@ def stockhamPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : O
 the order the loop reads them: for each vector `v` of 8 slots, for `r = 1 … R-1`: 8 real
 parts, 8 imaginary parts, lane `p` being slot `8v + σ p`; the slot `q·R0' + k` holds column
 `q·R0 + k` (zero in the pads `k ≥ R0`). Entry `(r, k)` is `ω_N^(r·k·N/(ns·R))`. -/
-def bstkTwiddles (base : FloatArray) (N R ns R0 : Nat) : FloatArray := Id.run do
+def bstkTwiddles (base : FloatArray) (N R ns R0 : Nat)
+    (t0 : FloatArray := FloatArray.emptyWithCapacity (16 * (R - 1) * (ns / R0 * padUp R0 / 8))) :
+    FloatArray := Id.run do
   let step := N / (ns * R)
   let RP := padUp R0
   let nv := ns / R0 * RP / 8
-  let mut t := FloatArray.emptyWithCapacity (16 * (R - 1) * nv)
+  let mut t := t0
   for v in [0:nv] do
     for r in [1:R] do
       for part in [0:2] do
@@ -446,7 +490,8 @@ def bstkTwiddles (base : FloatArray) (N R ns R0 : Nat) : FloatArray := Id.run do
 /-- The plan of the blocked Stockham schedule for the radices `rs` (at least two passes, at
 least 8 butterflies in the first). The first pass reads `in` and only the last writes `out`,
 so `in == out` is allowed. -/
-def blockedPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : Option PlanSrc := do
+def blockedPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray)
+    (tws : Option TwSrc := none) : Option PlanSrc := do
   let s := rs.size
   guard (s ≥ 2)
   let R0 := rs[0]!
@@ -468,7 +513,9 @@ def blockedPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : Op
     let R := rs[t]!
     let ns := nst[t]!
     let tw := blobs.size
-    blobs := blobs.push (.floats (bstkTwiddles base N R ns R0))
+    blobs := blobs.push (match tws with
+      | some f => f (.bstk R ns R0)
+      | none => .floats (bstkTwiddles base N R ns R0))
     let src : PArg := .blob ((t - 1) % 2)
     if t < s - 1 then
       nodes := nodes.push (.kern (bstkName R fwd false)
@@ -483,14 +530,27 @@ def blockedPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (base : FloatArray) : Op
           .imm (if padded then R0 - 8 * (U - 1) else 0)])
   return { root := .seq nodes, blobs }
 
+/-- Append a table to `t0`. -/
+def TwKey.table (base : FloatArray) (N : Nat) : TwKey → FloatArray → FloatArray
+  | .dit R ns, t0 => ditTwiddles base N R ns t0
+  | .stk R ns, t0 => stkTwiddles base N R ns t0
+  | .bstk R ns R0, t0 => bstkTwiddles base N R ns R0 t0
+
+/-- Doubles of a table. -/
+def TwKey.size : TwKey → Nat
+  | .dit R ns => 2 * (R - 1) * ns
+  | .stk R ns => 16 * (R - 1) * ((ns + 7) / 8)
+  | .bstk R ns R0 => 16 * (R - 1) * (ns / R0 * padUp R0 / 8)
+
 /-- The plan of a schedule. -/
 def mkPlan (N : Nat) (fwd : Bool) (rs : Array Nat) (mode : Mode) (T Q : Nat) (inplace : Bool)
-    (base : FloatArray) (par : Bool := false) (pf : Nat := 0) : Option PlanSrc :=
+    (base : FloatArray) (par : Bool := false) (pf : Nat := 0) (tws : Option TwSrc := none) :
+    Option PlanSrc :=
   if mode == .inplace then
-    (if leafPrefetch.contains pf then inplacePlan N fwd rs T Q inplace base par pf else none)
+    (if leafPrefetch.contains pf then inplacePlan N fwd rs T Q inplace base par pf tws else none)
   else if pf != 0 then none
-  else if mode == .stockham then (if T == 0 && Q == 0 && !par then stockhamPlan N fwd rs base else none)
-  else if mode == .blocked then (if T == 0 && Q == 0 && !par then blockedPlan N fwd rs base else none)
+  else if mode == .stockham then (if T == 0 && Q == 0 && !par then stockhamPlan N fwd rs base tws else none)
+  else if mode == .blocked then (if T == 0 && Q == 0 && !par then blockedPlan N fwd rs base tws else none)
   else if T == 0 && Q == 0 && !par then smallPlan N fwd rs mode inplace else none
 
 end LeanFFTW.Asm

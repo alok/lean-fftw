@@ -5,7 +5,7 @@ cols="fn tag med mn q1 q3 lanes instrs fp shuf load store bound sim chain".split
 def meas(d):
     u=d.fp+d.shuf+d.load+d.store
     return {"instrs":d.instrs,"uops(M4)":u*1e4+d.instrs,"bound(M3)":d.bound,"bound,uops":d.bound*1e6+u,
-            "chain(M6)":d.chain,"spills":d.store,"sim(M5)":d.sim,"sim,uops":np.round(d.sim)*1e5+u}
+            "chain(M6)":d.chain,"spills":d.store,"sim":d.sim,"sim+st(M5)":((d.sim+d.store*0.01)*1e4).round()+d.instrs*1e-3}
 tot={}
 print("kernel".ljust(20),"spread best/worst cyc".ljust(24),*[m.rjust(13) for m in meas(pd.DataFrame({c:[0.0] for c in cols}))])
 for f in sys.argv[1:]:

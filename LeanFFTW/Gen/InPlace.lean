@@ -88,4 +88,61 @@ def leafOffsets (N : Nat) (rs : Array Nat) : Array Nat :=
   let L := rs.toList.drop 1
   (Array.range (N / R0)).map fun d => digitRev L d * R0
 
+/-! `leafOffsets` as the compiler runs it: the table of `R :: L` from the table of `L`, instead of
+all the digits of every place. -/
+
+theorem radixProd_cons (R : Nat) (L : List Nat) : radixProd (R :: L) = radixProd L * R := by
+  have h : ∀ (L : List Nat) (a : Nat), L.foldl (· * ·) a = L.foldl (· * ·) 1 * a := by
+    intro L
+    induction L with
+    | nil => intro a; simp
+    | cons b L ih =>
+        intro a
+        simp only [List.foldl_cons]
+        rw [ih (a * b), ih (1 * b), Nat.one_mul, Nat.mul_assoc, Nat.mul_comm b a]
+  simp only [radixProd, List.foldl_cons, Nat.one_mul]
+  exact h L R
+
+/-- `digitRev L i` for all `i < radixProd L`. -/
+def digitRevTable : List Nat → Array Nat
+  | [] => #[0]
+  | R :: L =>
+      let m := radixProd L
+      let t := digitRevTable L
+      (Array.range (m * R)).map fun i => t.getD (i % m) 0 * R + i / m
+
+theorem digitRevTable_eq : ∀ L : List Nat,
+    digitRevTable L = (Array.range (radixProd L)).map (digitRev L)
+  | [] => by
+    apply Array.ext
+    · simp [digitRevTable, radixProd]
+    · intro i h1 h2
+      simp [digitRevTable, digitRev]
+  | R :: L => by
+    rw [digitRevTable, digitRevTable_eq L, radixProd_cons]
+    apply Array.ext
+    · simp
+    · intro i h1 h2
+      have hi : i < radixProd L * R := by simpa using h1
+      have hm : 0 < radixProd L := by
+        rcases Nat.eq_zero_or_pos (radixProd L) with h | h
+        · simp [h] at hi
+        · exact h
+      have hlt : i % radixProd L < radixProd L := Nat.mod_lt _ hm
+      simp [digitRev, Array.getD, hlt]
+
+/-- `leafOffsets`, from the table of the digit reversals. -/
+def leafOffsetsFast (N : Nat) (rs : Array Nat) : Array Nat :=
+  let R0 := rs.getD 0 1
+  let L := rs.toList.drop 1
+  if N / R0 = radixProd L then (digitRevTable L).map (· * R0)
+  else (Array.range (N / R0)).map fun d => digitRev L d * R0
+
+@[csimp] theorem leafOffsets_eq_fast : @leafOffsets = @leafOffsetsFast := by
+  funext N rs
+  simp only [leafOffsets, leafOffsetsFast]
+  split
+  · next h => rw [h, digitRevTable_eq, Array.map_map]; rfl
+  · rfl
+
 end LeanFFTW.Gen

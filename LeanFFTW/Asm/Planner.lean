@@ -167,6 +167,213 @@ def logCands (N : Nat) (fwd : Bool) (stage : String) (cs : Array Cand) : IO Unit
     let (a, m) := counts tab N c
     h.putStrLn s!"{N} {if fwd then 1 else 0} {stage}{if c.par then "-par" else ""} {modeTag c.mode} {c.T} {c.Q} {c.t * 1e9} {a} {m} {c.rs.toList}"
 
+/-! ## Plans as sums of their parts
+
+A plan is a sequence of passes, and candidates share most of them: a pass depends on its
+radix and on the product of the radices before it, not on the rest of the plan. So the
+planner times each distinct pass once, by itself, and predicts the time of a candidate by the
+sum (`docs/COST_MEASURES.md`: on sizes held out from the study this ranked plans better than
+operation counts, port counts, or simulated cycles with a memory model). A plan with cache
+blocking has two parts, its two phases. Only the few candidates with the smallest sums are
+built and timed whole. The twiddle tables are shared by all the parts and candidates. -/
+
+/-- Twiddle tables shared by plans, on 64-byte boundaries, with their addresses. -/
+abbrev Tables := Std.HashMap TwKey (FloatArray × USize)
+
+/-- Twiddle tables a candidate reads. -/
+def Cand.tables (c : Cand) : List TwKey :=
+  (List.range c.rs.size).tail.filterMap fun t =>
+    let R := c.rs[t]!
+    let ns := passNs c.rs t
+    match c.mode with
+    | .inplace => some (.dit R ns)
+    | .stockham => some (.stk R ns)
+    | .blocked => some (.bstk R ns c.rs[0]!)
+    | _ => none
+
+/-- Add the tables of a candidate. -/
+def addTables (N : Nat) (base : FloatArray) (tabs : Tables) (c : Cand) : Tables :=
+  c.tables.foldl (fun tabs k =>
+    if tabs.contains k then tabs else
+      let mem := FloatArray.emptyWithCapacity (k.size + 8)
+      let pad := (8 - (addr mem).toNat / 8 % 8) % 8
+      let mem := (List.range pad).foldl (fun m _ => m.push 0.0) mem
+      let tab := k.table base N mem
+      tabs.insert k (tab, addr tab + (8 * pad).toUSize)) tabs
+
+/-- The plan of a candidate, with its twiddles in `tabs`. -/
+def srcOf (N : Nat) (fwd inplace : Bool) (base : FloatArray) (tabs : Tables) (c : Cand) :
+    Option PlanSrc :=
+  mkPlan N fwd c.rs c.mode c.T c.Q inplace base c.par c.pf
+    (some fun k => match tabs[k]? with
+      | some (_, a) => .ext a
+      | none => .floats (k.table base N .empty))
+
+/-- What the time of a part depends on: the kind of part and some numbers. -/
+abbrev PartKey := Nat × List Nat
+
+/-- The parts of a candidate, in order. -/
+def Cand.parts (N : Nat) (c : Cand) : List PartKey :=
+  let s := c.rs.size
+  let last (t : Nat) : Nat := if t == s - 1 then 1 else 0
+  let ns (t : Nat) : Nat := passNs c.rs t
+  -- where the first pass writes its first leaves (the places of the others follow from these)
+  let leaves : List Nat := [1, 2, 3, 4].map fun d => digitRev (c.rs.toList.drop 1) d
+  let passes (k : Nat) : List PartKey :=
+    (List.range s).tail.map fun t => (k, [c.rs[t]!, ns t, last t])
+  match c.mode with
+  | .csmall | .cfused | .ctwo => [(0, (modeTag c.mode).length :: c.rs.toList)]
+  | .stockham => (1, [c.rs[0]!]) :: passes 2
+  | .blocked => (3, [c.rs[0]!]) :: (passes 4).map fun (k, l) => (k, c.rs[0]! :: l)
+  | .inplace =>
+      if c.T == 0 then
+        (5, c.rs[0]! :: c.pf :: (if isPow2 N then leaves else [])) :: passes 6
+      else [(7, c.pf :: (c.rs.toList.take c.T ++ 0 :: leaves)), (8, c.Q :: c.rs.toList.drop c.T)]
+
+/-- A node with the tables it uses numbered `0, 1, …` in order of use, and which they were. -/
+partial def isolate (n : PNode) (m : Array Nat) : PNode × Array Nat :=
+  let idx (m : Array Nat) (b : Nat) : Nat × Array Nat :=
+    match m.findIdx? (· == b) with
+    | some i => (i, m)
+    | none => (m.size, m.push b)
+  match n with
+  | .kern fn args =>
+      let (out, m) := args.foldl (fun (out, m) a => match a with
+        | .blob b => let (i, m) := idx m b; (out.push (PArg.blob i), m)
+        | a => (out.push a, m)) (#[], m)
+      (.kern fn out, m)
+  | .loop c a b d tab ch par =>
+      let (tab, m) := match tab with
+        | some b => let (i, m) := idx m b; (some i, m)
+        | none => (none, m)
+      let (out, m) := ch.foldl (fun (out, m) x => let (y, m) := isolate x m; (out.push y, m)) (#[], m)
+      (.loop c a b d tab out par, m)
+  | .copyIn bytes b ch =>
+      let (i, m) := idx m b
+      let (y, m) := isolate ch m
+      (.copyIn bytes i y, m)
+
+/-- The parts of a plan, as plans: `n` of them, the first taking what is left over (the copy
+of the input of an in-place transform, a first pass in two pieces). -/
+def splitSrc (p : PlanSrc) (n : Nat) : Array PlanSrc :=
+  let part (nd : PNode) : PlanSrc :=
+    let (nd, bs) := isolate nd #[]
+    { root := nd, blobs := bs.map (p.blobs[·]!) }
+  let (wrap, inner) : (PNode → PNode) × PNode := match p.root with
+    | .copyIn b i ch => (.copyIn b i, ch)
+    | nd => (id, nd)
+  match inner with
+  | .loop 1 _ _ _ none ch _ =>
+      if n ≤ 1 || ch.size < n then #[part p.root] else
+        let k := ch.size - (n - 1)
+        #[part (wrap (.seq (ch.extract 0 k)))] ++ (ch.extract k ch.size).map fun c => part (.seq #[c])
+  | _ => #[part p.root]
+
+/-- Minimum over `k` measurements of about `tmin` seconds, with fewer trial runs than
+`timePlan`: for parts, whose times are only added up. -/
+def timeQuick (p : Plan) (inp out : USize) (k : Nat) (tmin : Float) : IO Float := do
+  p.run inp out 1
+  let mut reps : Nat := 1
+  let mut best : Float := 1e30
+  for _ in [0:12] do
+    let t0 ← IO.monoNanosNow
+    p.run inp out reps.toUSize
+    let t1 ← IO.monoNanosNow
+    let d := seconds t0 t1
+    if d ≥ 0.5 * tmin then
+      best := d / reps.toFloat
+      break
+    reps := if d < 0.05 * tmin then reps * 8 else (reps.toFloat * tmin / d).ceil.toUInt64.toNat
+  for _ in [1:k] do
+    let t0 ← IO.monoNanosNow
+    p.run inp out reps.toUSize
+    let t1 ← IO.monoNanosNow
+    let d := seconds t0 t1 / reps.toFloat
+    if d < best then best := d
+  return best
+
+/-- State of the search: tables, parts and their times. -/
+structure PartTimes where
+  tabs : Tables := {}
+  t : Std.HashMap PartKey Float := {}
+
+/-- Time the parts of `cs` that are not timed yet (two rounds, so that a disturbance does
+not hit both). -/
+def timeParts (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USize)
+    (st : PartTimes) (cs : Array Cand) : IO PartTimes := do
+  let mut st := st
+  let mut todo : Array (PartKey × Plan) := #[]
+  let mut seen : Std.HashSet PartKey := {}
+  for c in cs do
+    let ks := c.parts N
+    if ks.all fun k => st.t.contains k || seen.contains k then continue
+    st := { st with tabs := addTables N base st.tabs c }
+    let some src := srcOf N fwd inplace base st.tabs c | continue
+    let ps := splitSrc src ks.length
+    if ps.size != ks.length then continue
+    for (k, p) in ks.zip ps.toList do
+      if !(st.t.contains k || seen.contains k) then
+        seen := seen.insert k
+        todo := todo.push (k, ← p.build inplace)
+  for _ in [0:2] do
+    for (k, p) in todo do
+      let t ← timeQuick p inp out 2 1e-4
+      if t < st.t.getD k 1e30 then st := { st with t := st.t.insert k t }
+  return st
+
+/-- Predicted time: the sum of the parts. -/
+def PartTimes.sum (st : PartTimes) (N : Nat) (c : Cand) : Float :=
+  (c.parts N).foldl (fun x k => x + st.t.getD k 1e30) 0
+
+/-- Plans whose predicted time is among the `k` smallest. -/
+def PartTimes.lead (st : PartTimes) (N k : Nat) (cs : Array Cand) : Array Cand :=
+  (((cs.map fun c => { c with t := st.sum N c }).filter (·.t < 1e29)).qsort byTime).extract 0 k
+
+/-- Operations of a candidate (`stockhamCost .arith + stockhamCost .mem`). The race times
+candidates in this order. -/
+def opScore (tab : Std.HashMap (Nat × Bool) (Nat × Nat)) (N : Nat) (c : Cand) : Float :=
+  let (a, m) := counts tab N c
+  (a + m).toFloat
+
+/-- `(R, arithmetic operations, memory operations)` per butterfly of the first pass and of the
+later (twiddled) passes: `bflyCost` of the forward kernels, written out because
+making the kernels takes longer than the rest of the planning of a small size. -/
+def bflyLit : List (Nat × Nat × Nat) × List (Nat × Nat × Nat) :=
+  ([
+    (2, 4, 8), (3, 12, 12), (4, 16, 16), (5, 36, 20), (6, 36, 24), (7, 66, 28), (8, 52, 32),
+    (9, 86, 36), (10, 92, 40), (11, 150, 44), (12, 96, 48), (13, 204, 52), (14, 160, 56),
+    (15, 168, 60), (16, 148, 64), (20, 224, 80), (21, 282, 84), (22, 344, 88),
+    (24, 252, 96), (25, 419, 100), (27, 424, 108), (28, 376, 112), (30, 396, 120),
+    (32, 388, 128), (35, 582, 140), (36, 488, 144), (39, 768, 156), (40, 548, 160),
+    (44, 776, 176), (45, 754, 180), (48, 636, 192), (54, 956, 216), (55, 1146, 220),
+    (56, 892, 224), (60, 912, 240), (63, 1196, 252), (64, 964, 256)],
+   [
+    (2, 8, 10), (3, 20, 16), (4, 28, 22), (5, 52, 28), (6, 56, 34), (7, 90, 40),
+    (8, 80, 46), (9, 118, 52), (10, 128, 58), (11, 190, 64), (12, 140, 70), (13, 252, 76),
+    (15, 224, 88), (16, 208, 94), (32, 512, 190)])
+
+-- the numbers above are the counts of the generated kernels
+#guard [(false, bflyLit.1), (true, bflyLit.2)].all fun (tw, l) => l.all fun (R, a, m) =>
+  let k := butterflyK true R tw
+  bflyCost .arith k R tw == a && bflyCost .mem k R tw == m
+
+/-- `bflyTable` from `bflyLit`. -/
+def bflyTab : Std.HashMap (Nat × Bool) (Nat × Nat) :=
+  let m := bflyLit.1.foldl (fun m (R, x) => m.insert (R, false) x) {}
+  bflyLit.2.foldl (fun m (R, x) => m.insert (R, true) x) m
+
+/-- The search by parts drops candidates of sizes that are not powers of two with more than
+`partsCut` times the fewest operations: their passes would be most of the passes to time. (On
+the development sizes of `docs/COST_MEASURES.md` the fastest plans had at most 1.07 times the
+fewest. Operation counts do not find the best plan, but they do find the bad ones.) -/
+def partsCut : Float := 1.2
+
+def pruneParts (N : Nat) (cs : Array Cand) : Array Cand :=
+  if isPow2 N then cs else
+    let scored := cs.map fun c => (c, opScore bflyTab N c)
+    let best := scored.foldl (fun b (c, x) => if c.mode == .csmall then b else min b x) 1e300
+    (scored.filter fun (c, x) => c.mode == .csmall || x ≤ partsCut * best).map (·.1)
+
 /-- How hard the planner searches. -/
 inductive Effort where
   /-- time every candidate fully (5 measurements each) -/
@@ -174,19 +381,20 @@ inductive Effort where
   /-- race: candidates are timed in order of their operation counts, and one whose first
   measurement is `raceCut` times slower than the best so far is dropped at once -/
   | race
+  /-- time the parts of the candidates, add up, and time whole only the few candidates with
+  the smallest sums -/
+  | parts
   deriving BEq, Inhabited
 
 def raceCut : Float := 1.3
 
-/-- `LF_PLANNER=exhaustive` selects the exhaustive search; the default is the race. -/
+/-- `LF_PLANNER=exhaustive` selects the exhaustive search and `LF_PLANNER=race` the race; the
+default adds up parts. -/
 def effortFromEnv : IO Effort := do
-  return if (← IO.getEnv "LF_PLANNER") == some "exhaustive" then .exhaustive else .race
-
-/-- Operations of a candidate (`stockhamCost .arith + stockhamCost .mem`). The race times
-candidates in this order. -/
-def opScore (tab : Std.HashMap (Nat × Bool) (Nat × Nat)) (N : Nat) (c : Cand) : Float :=
-  let (a, m) := counts tab N c
-  (a + m).toFloat
+  return match ← IO.getEnv "LF_PLANNER" with
+    | some "exhaustive" => .exhaustive
+    | some "race" => .race
+    | _ => .parts
 
 /-- The race only times candidates within `pruneCut` of the fewest operations among
 candidates of the same schedule. -/
@@ -217,6 +425,42 @@ def measureAll (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USi
     res := res.push c'
   return res
 
+/-- Candidates timed whole at the end of the search by parts, and radix sequences whose
+cache-blocked variants are looked at. -/
+def leads : Nat := 8
+
+/-- The search by parts: the leaders, timed whole, fastest first. -/
+def searchParts (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USize) :
+    IO (Array Cand) := do
+  zeroRaw out (2 * N).toUSize
+  let cands := pruneParts N (enumerate N)
+  let mut st ← timeParts N fwd inplace base inp out {} cands
+  let mut top := st.lead N leads cands
+  logCands N fwd "sum" (st.lead N cands.size cands)
+  if N ≥ 2 ^ 15 then
+    let mut more : Array Cand := #[]
+    for c in top do
+      if c.mode != .inplace then continue
+      let s := c.rs.size
+      more := more.push { c with pf := 2 }
+      for T in [(if s ≥ 4 then s - 3 else 1):s] do
+        for Q in [0, 128, 512] do
+          for pf in [0, 2] do more := more.push { c with T, Q, pf }
+    st ← timeParts N fwd inplace base inp out st more
+    top := st.lead N leads (top ++ more)
+  -- the leaders, whole
+  let mut best : Float := 1e30
+  let mut res : Array Cand := #[]
+  for c in top do
+    let some src := srcOf N fwd inplace base st.tabs c | continue
+    let t ← timePlan (← src.build inplace) inp out 3 2e-4 (raceCut * best)
+    if t < best then best := t
+    res := res.push { c with t }
+  logCands N fwd "whole" res
+  -- the shared tables must stay alive until here
+  if st.tabs.fold (fun n _ (a, _) => n + a.size) 0 == 1 then return #[]
+  return res.qsort byTime
+
 /-- The measuring planner: time the candidates, search cache blockings of the best
 in-place plans for large sizes, then re-time the leaders interleaved and return the
 fastest. `inp == out` plans the in-place transform. The arrays (`2N` doubles each) are
@@ -227,13 +471,17 @@ def planMeasure (N : Nat) (fwd : Bool) (inp out : USize) (effort : Effort) :
   let base := baseTable N fwd
   zeroRaw inp (2 * N).toUSize
   -- 1: every radix sequence and schedule (the race: in order of operation counts)
-  let cands := enumerate N
-  let cands := if effort == .race then raceOrder N fwd cands else cands
-  let mut cs ← measureAll N fwd inplace base inp out effort cands
-  logCands N fwd "all" cs
+  let mut cs : Array Cand := #[]
+  if effort == .parts then
+    cs ← searchParts N fwd inplace base inp out
+  else
+    let cands := enumerate N
+    let cands := if effort == .race then raceOrder N fwd cands else cands
+    cs ← measureAll N fwd inplace base inp out effort cands
+    logCands N fwd "all" cs
   cs := (cs.filter (·.t < 1e30)).qsort byTime
   -- 2: cache blocking of the best in-place plans of large sizes
-  if N ≥ 2 ^ 15 then
+  if N ≥ 2 ^ 15 && effort != .parts then
     let lead := cs.extract 0 8
     let mut blocked : Array Cand := #[]
     for c in lead do
