@@ -335,5 +335,7 @@ cost here: the plan made for arrays on a 64-byte boundary, run on arrays moved b
 * The planner measures on the caller's arrays, so it adapts and wins back up to half of the loss. It
   must be given the arrays that will be used.
 * This is a larger effect than all instruction orders together. Nothing was changed for it: the cure
-  is an aligned output array, or a plan that works in its own aligned buffer when the output is
-  not aligned, which was not tried. FFTW's loss was not measured.
+  is an output array that starts on a 64-byte boundary. FFTW's loss was not measured.
+* Tried and dropped: letting powers of two use the blocked Stockham schedule, which works in its own
+  aligned memory, when the output is not aligned. The planner took it at 512 (1.05) and 1024, where
+  the plan then ran 1.6 times slower than the aligned one, and nowhere above.
