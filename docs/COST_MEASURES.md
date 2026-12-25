@@ -75,3 +75,13 @@ M5 is `Sim.cycles8 / 8 + stores / 100`, ties by instruction count (`LeanFFTW/Asm
 port, latency and window parameters are published values, only the weight of the stores was
 chosen, and any weight from 0.005 to 0.02 gives the same development picks). M4, the
 allocator's criterion today, is the number of micro-operations, ties by instruction count.
+
+### Second kernel study, 04:05 UTC, before any held-out transform was timed with new kernels
+
+Timing the 32 variants of every forward kernel alone, on a small array, and taking the fastest
+made transforms of the development sizes 0.8 % *slower* than the allocator's own choice. So the
+variants were timed again as parts of real plans (`scripts/VariantLab.lean`), at 320 sizes that
+exclude all held-out sizes, and `LeanFFTW/Asm/Choice.lean` takes a variant only if it won by 1 %
+in each of two runs. The test is the one declared above: held-out transform time, new kernels
+against the allocator's choice, both with the new planner; keep the choices only if the upper
+end of the 95 % interval is below 1. Reported next to it: the choices from kernels timed alone.

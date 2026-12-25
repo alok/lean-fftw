@@ -1,6 +1,7 @@
 /-
 Copyright (c) 2026 Lean FFTW contributors. Released under MIT license.
 -/
+import LeanFFTW.Asm.Choice
 import LeanFFTW.Asm.Slp
 import LeanFFTW.Gen.Stockham
 
@@ -1263,9 +1264,17 @@ structure GenOpts where
   constAlso : List Nat := []
   deriving Repr, Inhabited
 
+/-- The default options of a function: the choice found by timing it (`timedChoice`), or else the
+order that the allocator's own criterion picks. -/
+def GenOpts.timed (name : String) : GenOpts :=
+  match timedChoice name with
+  | some (s, f, c) => { foldLimit := f, sched := s, foldAlso := [], constAlso := [c] }
+  | none => {}
+
 /-- Generator options by function name, from arguments `PREFIX=foldLimit,sched[,metric[,foldAlso[,constAlso]]]`:
 each sets the options of the functions whose name starts with `PREFIX` (later arguments win).
-For experiments. -/
+The argument `untimed` starts from the allocator's own criterion everywhere instead of
+`GenOpts.timed`. For experiments. -/
 def GenOpts.rules (args : List String) : String → GenOpts :=
   let rules := args.filterMap fun a =>
     match a.splitOn "=" with
@@ -1285,7 +1294,8 @@ def GenOpts.rules (args : List String) : String → GenOpts :=
                           foldAlso := [fa.toNat!], constAlso := [ca.toNat!] } : GenOpts))
         | _ => none
     | _ => none
-  fun name => rules.foldl (fun o (pre, v) => if name.startsWith pre then v else o) {}
+  fun name => rules.foldl (fun o (pre, v) => if name.startsWith pre then v else o)
+    (if args.contains "untimed" then {} else .timed name)
 
 /-- Add a function written in `KM`. -/
 def addKM (f : AsmFile) (name : String) (body : KM Unit) (o : GenOpts := {}) :
@@ -1387,7 +1397,7 @@ def fnIndex : Std.HashMap String Nat :=
   (List.range registry.size).foldl (fun m i => m.insert registry[i]!.name i) {}
 
 /-- The functions of the engine. -/
-def engineFile (opts : String → GenOpts := fun _ => {})
+def engineFile (opts : String → GenOpts := .timed)
     (only : String → Bool := fun _ => true) : Except String AsmFile := do
   let mut f : AsmFile := {}
   for d in registry do
@@ -1410,7 +1420,7 @@ def engineFile (opts : String → GenOpts := fun _ => {})
 
 /-- The assembly file of the engine, with the numbers of blocks of vector code that were
 checked against a specification and that have none. -/
-def engineAsm (opts : String → GenOpts := fun _ => {}) : Except String (String × Nat × Nat) := do
+def engineAsm (opts : String → GenOpts := .timed) : Except String (String × Nat × Nat) := do
   let f ← engineFile opts
   let checked := f.fns.foldl (fun n fn => n + fn.checked) 0
   let unchecked := f.fns.foldl (fun n fn => n + fn.unchecked) 0

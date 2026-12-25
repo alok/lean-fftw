@@ -4,7 +4,8 @@ open LeanFFTW.Asm
 
 /-- Write the assembly of the fast engine: `gen_asm OUT.s [PREFIX=foldLimit,sched[,metric[,foldAlso]] …]`.
 Each further argument sets the generator options of the functions whose name starts with
-`PREFIX` (later arguments win); for experiments. -/
+`PREFIX` (later arguments win), and `untimed` ignores the choices found by timing; for
+experiments. -/
 def main (args : List String) : IO UInt32 := do
   let out := args.getD 0 "lf_kernels.s"
   let opts := GenOpts.rules (args.drop 1)

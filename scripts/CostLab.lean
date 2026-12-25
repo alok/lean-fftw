@@ -179,6 +179,41 @@ def abMain (N rounds : Nat) (labels : List String) : IO UInt32 := do
   if inp.size + out.size == 0 then return 1
   return 0
 
+partial def findKern (fn : String) : PNode → Option PNode
+  | .kern f a => if f == fn then some (.kern f a) else none
+  | .loop _ _ _ _ _ ch _ => ch.toList.findSome? (findKern fn)
+  | .copyIn _ _ ch => findKern fn ch
+
+/-- `images DIR [PREFIX]`: for every forward function of the engine, a record that calls it as a
+plan of some size does, with its tables: words in hexadecimal after a line `name N phase` (`phase`: the
+address of the record modulo 64). `tools/costlab/kbench.c` runs variants of the function on it. -/
+def imagesMain (dir pre : String) : IO UInt32 := do
+  let mut todo : Std.HashSet String := {}
+  for d in registry do
+    if d.name.startsWith pre && !d.name.endsWith "_b" && (d.name.splitOn "_b_").length == 1 && d.name.startsWith "lfa_" then
+      if !["lfa_loop", "lfa_copyin", "lfa_ploop"].contains d.name then todo := todo.insert d.name
+  let sizes := (csmallSizes ++ (cfusedSet ++ ctwoSet).map (fun (x : Nat × Nat × Nat) => x.1 * x.2.1)).eraseDups ++
+    [256, 512, 360, 504, 480, 600, 720, 840, 1024, 440, 880, 528, 616, 1320, 520, 1040, 624, 728, 1200, 2520, 1000, 1512,
+     1800, 3960, 4680, 2016, 3024, 5040, 2048, 4096, 2640, 3520, 3360, 6160, 7920, 5544, 4320, 8640, 9360, 7560, 10080]
+  for N in sizes do
+    if todo.isEmpty then break
+    let base := baseTable N true
+    for c in enumerate N do
+      for pf in [0, 2] do
+        if pf == 2 && c.mode != .inplace then continue
+        let some src := mkPlan N true c.rs c.mode 0 0 false base false pf | continue
+        for (fn, _, _) in calls 1 src.root do
+          if todo.contains fn then
+            let some nd := findKern fn src.root | continue
+            let (nd, bs) := isolate nd #[]
+            let p ← ({ root := nd, blobs := bs.map fun b => src.blobs[b]! } : PlanSrc).build false
+            todo := todo.erase fn
+            let h ← IO.FS.Handle.mk s!"{dir}/{fn}.img" .write
+            h.putStrLn s!"{fn} {N} {(addr p.mem).toNat % 64} {p.mem.size} {({ root := nd, blobs := bs.map fun b => src.blobs[b]! } : PlanSrc).capacity}"
+            for i in [0:p.mem.size] do h.putStrLn (String.ofList (Nat.toDigits 16 (p.mem.get! i).toBits.toNat))
+  IO.println s!"no plan found for: {todo.toList}"
+  return 0
+
 /-- `drift N SECONDS`: the clock and a fixed plan, over and over. -/
 def drift (N secs : Nat) : IO UInt32 := do
   let base := baseTable N true
@@ -301,12 +336,46 @@ def emitMain (out pre : String) (rules : List String) : IO UInt32 := do
           IO.println s!"{fn.name} {w.lanes} {is.size} {p.fp} {p.shuf} {p.load} {p.store} {p.bound} {(Sim.cycles8 is).toFloat / 8} {Sim.chain is}"
       return 0
 
+/-- `variants DIR FN DRAWN`: the function under every choice of the allocator's options (32, and the
+generator's own choice, `s1`; then `DRAWN` with drawn orders), one file each, and their measures on standard output:
+`tag instrs arith shuffles loads stores bound cycles chain` (sums over the blocks). -/
+def variantsMain (dir fn : String) (extra : Nat) : IO UInt32 := do
+  let mut seen : Std.HashMap String String := {}
+  let mut opts : List (String × GenOpts) := [("s1", {})]
+  for s in [2:10] do
+    for f in [1, 2] do
+      for c in [0, 4] do
+        opts := opts ++ [(s!"s{s}f{f}c{c}", { foldLimit := f, sched := s, foldAlso := [], constAlso := [c] })]
+  for i in [0:extra] do
+    let s := 10 + i; let f := 1 + i / 2 % 2; let c := 4 * (i / 4 % 2)
+    opts := opts ++ [(s!"s{s}f{f}c{c}", { foldLimit := f, sched := s, foldAlso := [], constAlso := [c] })]
+  for (tag, o) in opts do
+    match engineFile (fun _ => o) (· == fn) with
+    | .error e => IO.eprintln s!"{fn} {tag}: {e}"
+    | .ok f =>
+        let f := { f with extra := #[], fns := f.fns.filter (·.name == fn) }
+        let txt := f.print
+        if let some t := seen[txt]? then
+          IO.println s!"{tag} = {t}"
+          continue
+        seen := seen.insert txt tag
+        IO.FS.writeFile s!"{dir}/{tag}.s" txt
+        let mut n := 0; let mut p : Ports := {}; let mut b := 0; let mut cy := 0; let mut ch := 0
+        for fn in f.fns do
+          for (_, _, is) in fn.blocks do
+            let q := portsOf is.toList
+            n := n + is.size; p := p + q; b := b + q.bound; cy := cy + Sim.cycles8 is; ch := ch + Sim.chain is
+        IO.println s!"{tag} {n} {p.fp} {p.shuf} {p.load} {p.store} {b} {cy.toFloat / 8} {ch}"
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["phases", n] => phases n.toNat!
   | ["plan", n, k] => planOnly n.toNat! k.toNat!
   | ["drift", n, k] => drift n.toNat! k.toNat!
   | "ab" :: n :: r :: ls => abMain n.toNat! r.toNat! ls
+  | "images" :: d :: pre => imagesMain d (pre.headD "")
+  | ["variants", d, fn, n] => variantsMain d fn n.toNat!
   | ["where", n] => whereMain n.toNat!
   | "cands" :: n :: sp => candsMain n.toNat! (sp.head? == some "full")
   | "kernels" :: pre => kernels (pre.headD "")
