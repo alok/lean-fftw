@@ -427,3 +427,9 @@ tuned again (lower quartiles, `ab/second-cpu*.txt`):
 * **The instruction orders do not carry over as a whole.** They win 1.5 to 4 % up to 6000 and lose about
   4 % at 14400 and 16384. They are fitted to one processor. Choosing them per machine would need
   the variants in the engine and is not done.
+
+## Checks after the last follow-up
+
+FFTW's own test set a third time: 50,702 of 50,702 pass, 30 of 30 rejected. Bit for bit: `mixed 4096 4400`
+and 8640, 10368, 20160, 34560, 40320, 48384, 64512, 80640, 161280, no mismatch. The library and proofs build with
+`lake build LeanFFTW`, the engine and its programs with `scripts/build.sh`; the audit is as above.
