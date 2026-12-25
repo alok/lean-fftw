@@ -344,3 +344,28 @@ cost here: the plan made for arrays on a 64-byte boundary, run on arrays moved b
 * Tried and dropped: letting powers of two use the blocked Stockham schedule, which works in its own
   aligned memory, when the output is not aligned. The planner took it at 512 (1.05) and 1024, where
   the plan then ran 1.6 times slower than the aligned one, and nowhere above.
+
+## Checks on the final version
+
+* 1450 blocks pass the proved checker (eight more than before: the 20- and 25-point passes).
+* FFTW's own test set again: 50,702 of 50,702 pass, 30 of 30 rejected
+  (`results/cost-measures/bigcheck.jsonl.gz`).
+* Bit for bit against `refTransform`, no mismatch: `asm_test 10` (7,424 plans), `small` (596), `stk 60`
+  (1,140), `plan 1 13`, `mixed 2 900`, and 10000, 12500, 15000, 20000, 25000, 40000, 50000, 75000, 200000 and
+  1000000.
+* L2 error on seven sizes from 10000 to 100000: at most 1.013 times the error before, at most 1.05
+  times FFTW's.
+
+### From the first commit to the last
+
+One more run, 5 rounds, final version against `9e0c50a`, on the 11 held-out sizes of the study and the
+six of the follow-up (which were picked for their factors 5, where the larger passes help most):
+
+| Geometric mean over 17 sizes | final / before | 95 % |
+|---|---:|---|
+| transform time | **0.948** | [0.909, 0.978] |
+| planning time | **0.088** | [0.085, 0.092] |
+
+The best sizes are 1000000 (0.79) and 500000 (0.85). Worse than before: 40320, 1.072 [1.025, 1.112].
+At 200000 (1.02) and 2048 (1.01) the difference is within the noise. The interval is wider than in
+the longer runs above, which are the ones that decided what was kept.
