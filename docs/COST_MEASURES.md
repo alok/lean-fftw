@@ -369,3 +369,16 @@ six of the follow-up (which were picked for their factors 5, where the larger pa
 The best sizes are 1000000 (0.79) and 500000 (0.85). Worse than before: 40320, 1.072 [1.025, 1.112].
 At 200000 (1.02) and 2048 (1.01) the difference is within the noise. The interval is wider than in
 the longer runs above, which are the ones that decided what was kept.
+
+## Follow-up: 40320, and cache blocking for sizes that are not powers of two
+
+Declared before the change was timed. In the reference times of 40320 the eight fastest plans are
+cache-blocked ones that end in a radix-16 pass (`8x3x7x15x16`: 78.5 µs, fastest plan without blocking
+84.4 µs). Blocking needs regular leaf places, which only plans ending in 8, 16 or 32 have (or in 4 after an
+even radix), and the planner tried it only on its eight best unblocked plans, where these seldom
+appear. Change: also try it on the best plans that allow it.
+
+Development sizes: 10368, 30240, 36960, 45360, 50400, 55440, 65520, 75600. Held-out sizes, not looked at
+before: 8640, 20160, 34560, 48384, 64512, 80640, 110880, 161280. 40320 is reported apart. Kept only if the
+upper end of the 95 % interval of the held-out geometric mean (with / without) is below 1 and planning
+time grows by at most a quarter.
