@@ -92,3 +92,90 @@ The first held-out run (5 to 10 rounds, three processes at a time) gave new / al
 0.994 [0.982, 1.003] over the 11 sizes: undecided by the rule above. One longer run decides:
 20 rounds, only these two builds, the three largest sizes one process at a time. Its interval
 is the one that counts, and there is no further run.
+
+---
+
+# Results
+
+Machine: a 4-core virtual machine on an Emerald Rapids processor (family 6, model 207), the
+same model as the protocol run of i12. Other tenants slow about two samples in five by 1.4 to 2
+times, in bursts of 20 to 100 ms, so everything below uses interleaved rounds. Raw data and the
+scripts' outputs: `results/cost-measures/`. Code: base commit `9e0c50a`.
+
+## Which measure finds the fastest plan?
+
+All candidates of the planner, one core. Regret 1 is the time of the plan the measure likes best
+over the time of the fastest plan; regret 4 is that of the fastest of its four favorites; rank is
+the median Spearman correlation with the measured times.
+
+| Measure | dev regret 1 | dev regret 4 | dev rank | **held-out regret 1** | **held-out regret 4** | worst regret 4 | **rank** | useful? |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| M1 arithmetic operations | 1.223 | 1.159 | 0.78 | 1.326 | 1.270 | 1.89 | 0.68 | no |
+| M2 arithmetic + memory operations (race order) | 1.226 | 1.065 | 0.83 | 1.247 | 1.147 | 1.77 | 0.79 | no |
+| M3 port bound (proved) | 1.213 | 1.157 | 0.69 | 1.326 | 1.282 | 1.89 | 0.58 | no |
+| M4 micro-operations | 1.133 | 1.065 | 0.85 | 1.247 | 1.092 | 1.77 | 0.77 | no |
+| M5 simulated cycles | 1.193 | 1.102 | 0.79 | 1.345 | 1.260 | 1.80 | 0.71 | no |
+| M6 longest chain | 1.303 | 1.163 | 0.82 | 1.300 | 1.227 | 1.77 | 0.77 | no |
+| M7 cache lines moved | 1.270 | 1.182 | 0.67 | 1.309 | 1.209 | 1.74 | 0.51 | no |
+| M8 port bound + fitted memory terms | 1.208 | 1.126 | 0.86 | 1.298 | 1.205 | 1.77 | 0.71 | no |
+| M8 simulated cycles + fitted memory terms | 1.191 | 1.141 | 0.86 | 1.334 | 1.216 | 1.82 | 0.71 | no |
+| **M9 sum of separately timed passes** | 1.020 | 1.002 | 0.90 | **1.056** | **1.014** | 1.13 | **0.91** | **yes** |
+| T1 one quick timing of every plan | 1.032 | 1.001 | 0.95 | 1.028 | 1.016 | 1.05 | 1.00 | (is a timing) |
+
+* **No measure computed from the code passed, not even with coefficients fitted to times.** The
+  fits looked better on the development sizes and were worse than plain micro-operations on the
+  held-out ones.
+* M9 is the only one that passed, and it is made of timings. It does not beat timing every plan
+  in accuracy (1.056 against 1.028 for the first pick, 1.014 against 1.016 for four). It beats it
+  in cost: hundreds of plans share a few dozen to a few hundred distinct passes.
+* Operation counts are still good for ruling plans out. The fastest plan always had at most 1.07
+  (development) and 1.09 (held-out) times the fewest operations, so the planner now drops
+  everything above 1.2 for sizes that are not powers of two.
+* At 2^14 a few regrets were below 1 in the raw scores (0.93 to 0.94): the reference time of the
+  "fastest" plan came from fewer rounds than its rivals'. They show how large the noise is.
+
+## Which measure finds the fastest instruction order?
+
+Every forward kernel (268) in 32 variants plus the allocator's own choice, timed inside plans at
+320 sizes, twice. The regret is measured in the second run.
+
+| Measure | whole small transforms (147) | worst | passes of larger transforms (121) | worst |
+|---|---:|---:|---:|---:|
+| **timed inside plans (first run)** | **1.005** | 1.17 | **1.001** | 1.01 |
+| timed alone, on a small array | 1.008 | 1.24 | 1.016 | 1.17 |
+| M1 number of instructions | 1.060 | 1.21 | 1.021 | 1.11 |
+| M3 port bound | 1.051 | 1.18 | 1.017 | 1.10 |
+| M4 micro-operations (what the allocator minimizes) | 1.051 | 1.18 | 1.017 | 1.10 |
+| M5 simulated cycles | 1.032 | 1.27 | 1.026 | 1.30 |
+| M6 longest chain | 1.052 | 1.18 | 1.019 | 1.10 |
+| average variant | 1.060 | 1.20 | 1.042 | 1.26 |
+
+* **Timing a pass alone is no better than counting its micro-operations** once the pass is part of
+  a larger transform. The orders that won alone made whole transforms slower: 1.011 [0.997, 1.017]
+  on development sizes and 1.015 [1.004, 1.027] on nine held-out sizes. So "time it" is only right
+  if what is timed is the thing in its place.
+* The simulator is the best code-only measure for whole small transforms and the worst for passes.
+  Its bad picks are very bad, so the allocator does not use it.
+* 96 more variants per kernel, in random operand orders, gained less than 1 % over the best of the
+  32 on nine kernels. Not used.
+* The port bound is most useful as a stopping rule: the best radix 4, 8 and 16 passes run within
+  about 5 % of it, so more search over orders cannot gain much there.
+
+## What changed
+
+1. **Planner** (`Effort.parts`, now the default; `LF_PLANNER=race` is the old one): times each
+   distinct pass once, adds up, and times whole only the eight best sums and their cache-blocked
+   variants. Sizes with more than 300 distinct passes interpolate over the distance first. Tables
+   are shared between candidates.
+2. **Tables**: the twiddle table is built by angle addition and falls back to the defining series
+   where rounding could differ (`cosSin2PiTableFast`): four times faster and tested identical bit
+   for bit, *not proved*. The leaf offsets are built from the table of the shorter list
+   (`digitRevTable_eq`, proved).
+3. **Cache blocking from 2^12** instead of 2^15: saves 7 % at 2^13 and 2^14.
+4. **Instruction orders** from `LeanFFTW/Asm/Choice.lean`: 170 of 268 kernels, every block through the
+   proved checker as before (1442 blocks checked, the same number as before).
+
+Tried and dropped: 2 MB pages for the plan and the arrays (no measurable effect), random operand
+orders, the simulator as the allocator's criterion, orders from kernels timed alone.
+
+@HELD

@@ -15,8 +15,9 @@ source of the test harness; Lean FFTW never links or calls it.
   N ≤ 16), and the large ones are ahead too: **0.90 for N ≥ 1024** (the C engine: 0.93 to
   1.11, depending on the run). FFTW is still ahead at N = 128 (1.03), 2^17 (1.17) and 2^18
   (1.08). At 2^17 and 2^18 the planner's best plans match FFTW's, but it does not find them
-  reliably. Planning is slow
-  (8.8 s at 2^18) and there is no wisdom. Details: [docs/RESULTS.md](docs/RESULTS.md).
+  reliably. Planning took 8.8 s at 2^18 in that run; the planner that adds up separately timed
+  passes needs 0.95 s ([docs/COST_MEASURES.md](docs/COST_MEASURES.md)). There is no wisdom.
+  Details: [docs/RESULTS.md](docs/RESULTS.md).
 * **Speed, earlier runs (C engine).** On the same workload (1-D complex, out of place, N = 2…2^18,
   one core), Lean FFTW took **0.75–0.83×** the time of FFTW's best planner mode per size,
   as a geometric mean over the 18 sizes. The repo's run gave 0.750 (95% CI [0.744, 0.765],

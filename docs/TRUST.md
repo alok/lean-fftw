@@ -83,8 +83,16 @@ so the engine and `refTransform` use the same values. Their accuracy (τ) is a h
 the error theorems, not proved. It is measured at 0.502 ulp (`asm_test twdump` with
 `tools/twcheck.py`), and the kernel constants (κ) at 0.945 ulp (`tools/kappa.py`).
 
-Planning (`Asm/Planner.lean`) enumerates candidates, orders and prunes them by the proved
-operation counts, measures, and chooses. A planning mistake can make a transform slow, not
+The engine builds its table by a faster route than `refTransform` (`Trig.cosSin2PiTableFast`:
+angle addition in fixed point, and the defining series for an entry whose rounding the
+accumulated error could change). That the two tables are equal is tested, not proved:
+`asm_test tw N …` compares every entry bit for bit (30 sizes up to 2^20, no difference), and
+every bit-exact test above would also fail on a different entry.
+
+Planning (`Asm/Planner.lean`) enumerates candidates, prunes them by the proved operation
+counts, times their distinct passes, adds up, times the leaders whole, and chooses. The
+instruction orders in `Asm/Choice.lean` come from timings; every block built with them goes
+through the checker like any other. A planning mistake can make a transform slow, not
 wrong.
 
 ### The Lean-compiled backend (`LeanFFTW/Native`)

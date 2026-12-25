@@ -397,3 +397,18 @@ Tests: `asm_test` bit for bit against `refTransform` (small 596 plans, `stk` 6,9
 `mixed` 1,380 plans at 345 sizes, 17,024 plans of the powers of two up to 2^11), no mismatch; libbench2 `--verify` at all
 primary sizes; bigcheck 50,702 of 50,702 pass and 30 of 30 rejected; accuracy within 1.05× of
 FFTW. Axiom audit: standard axioms only, no `sorry`.
+
+## i13: planning by adding up timed passes; instruction orders timed inside plans
+
+Declared, measured and scored in [COST_MEASURES.md](COST_MEASURES.md).
+
+* **Planner:** each distinct pass of the candidates is timed once and plans are ranked by the sum.
+  On 11 held-out sizes planning takes 0.092 [0.091, 0.093] of the time it took, and the plans take
+  0.990 [0.981, 1.003] of the time.
+* **Instruction orders:** 170 of 268 forward kernels use an order that won twice when timed inside
+  plans. Held-out transforms take 0.987 [0.984, 0.992] of the time with the allocator's own orders.
+* **Tables:** twiddles by angle addition (tested equal bit for bit, not proved), leaf offsets from
+  the table of the shorter list (proved).
+* Cache blocking is searched from 2^12 on instead of 2^15.
+* Tried and not used: a simulator of the out-of-order core as the allocator's criterion, orders from
+  kernels timed alone (transforms 1.5 % slower), 2 MB pages, random operand orders.
