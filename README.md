@@ -17,6 +17,9 @@ source of the test harness; Lean FFTW never links or calls it.
   (1.08). At 2^17 and 2^18 the planner's best plans match FFTW's, but it does not find them
   reliably. Planning took 8.8 s at 2^18 in that run; the planner that adds up separately timed
   passes needs 0.95 s ([docs/COST_MEASURES.md](docs/COST_MEASURES.md)). There is no wisdom.
+  With that planner and instruction orders chosen by timing (2026-12-25, same CPU model, not a
+  protocol run, FFTW in patient mode only): 0.768 before and 0.750 [0.739, 0.760] after on the
+  same 18 sizes, and 0.870 [0.839, 0.879] on 11 sizes from 1200 to 2^20 that nothing was tuned on.
   Details: [docs/RESULTS.md](docs/RESULTS.md).
 * **Speed, earlier runs (C engine).** On the same workload (1-D complex, out of place, N = 2…2^18,
   one core), Lean FFTW took **0.75–0.83×** the time of FFTW's best planner mode per size,
@@ -162,7 +165,7 @@ analysed. [docs/TRUST.md](docs/TRUST.md) lists every link and how it is establis
 | `LeanFFTW/Proof` | correctness and floating-point proofs |
 | `scripts` | build script, the assembly writer (`gen_asm`), tests (`asm_test`), axiom audit |
 | `bench/backends` | libbench2 adapters (Lean FFTW, MKL): the only C in the repository |
-| `tools` | protocol runner and analysis, accuracy, bigcheck, GIF |
+| `tools` | protocol runner and analysis, accuracy, bigcheck, GIF; `tools/costlab`: which cost measures predict time |
 | `results` | raw and analysed benchmark data |
 | `docs` | contract, FFTW inventory, protocol, iteration log, results, theorems, trust |
 

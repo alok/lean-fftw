@@ -1,0 +1,60 @@
+2^10: 50 plans, 52 distinct passes; fastest #[8, 8, 8, 2] 4.116 us; slowest is 1.512 times that
+        ops  regret 1 1.056  regret 4 1.056  rank  0.739  cost 0.000 ms
+    ops+mem  regret 1 1.104  regret 4 1.056  rank  0.714  cost 0.000 ms
+     passes  regret 1 1.031  regret 4 1.024  rank  0.947  cost 15.787 ms
+   one look  regret 1 1.031  regret 4 1.024  rank  0.880  cost 11.152 ms
+2^11: 43 plans, 49 distinct passes; fastest #[8, 8, 8, 4] 9.343 us; slowest is 1.540 times that
+        ops  regret 1 1.096  regret 4 1.074  rank  0.757  cost 0.000 ms
+    ops+mem  regret 1 1.096  regret 4 1.074  rank  0.696  cost 0.000 ms
+     passes  regret 1 1.007  regret 4 1.000  rank  0.946  cost 15.869 ms
+   one look  regret 1 1.001  regret 4 1.000  rank  0.909  cost 10.309 ms
+2^12: 32 plans, 43 distinct passes; fastest #[16, 4, 8, 8] 21.293 us; slowest is 2.210 times that
+        ops  regret 1 1.802  regret 4 1.128  rank  0.463  cost 0.000 ms
+    ops+mem  regret 1 1.802  regret 4 1.065  rank  0.319  cost 0.000 ms
+     passes  regret 1 1.004  regret 4 1.000  rank  0.989  cost 14.623 ms
+   one look  regret 1 1.000  regret 4 1.000  rank  0.964  cost 8.650 ms
+2^13: 175 plans, 67 distinct passes; fastest #[16, 4, 8, 4, 4] 45.470 us; slowest is 2.274 times that
+        ops  regret 1 1.083  regret 4 1.082  rank  0.435  cost 0.000 ms
+    ops+mem  regret 1 1.770  regret 4 1.082  rank  0.332  cost 0.000 ms
+     passes  regret 1 1.061  regret 4 1.008  rank  0.974  cost 27.486 ms
+   one look  regret 1 1.000  regret 4 1.000  rank  0.973  cost 56.748 ms
+2^14: 145 plans, 68 distinct passes; fastest #[16, 4, 8, 4, 8] 99.917 us; slowest is 2.213 times that
+        ops  regret 1 1.642  regret 4 1.067  rank  0.460  cost 0.000 ms
+    ops+mem  regret 1 1.647  regret 4 1.611  rank  0.339  cost 0.000 ms
+     passes  regret 1 1.031  regret 4 1.000  rank  0.981  cost 34.561 ms
+   one look  regret 1 1.005  regret 4 1.000  rank  0.975  cost 69.257 ms
+2^15: 105 plans, 64 distinct passes; fastest #[16, 8, 8, 4, 8] 219.879 us; slowest is 2.116 times that
+        ops  regret 1 1.576  regret 4 1.568  rank  0.541  cost 0.000 ms
+    ops+mem  regret 1 1.576  regret 4 1.568  rank  0.451  cost 0.000 ms
+     passes  regret 1 1.003  regret 4 1.000  rank  0.992  cost 50.817 ms
+   one look  regret 1 1.003  regret 4 1.003  rank  0.742  cost 81.269 ms
+2^16: 66 plans, 56 distinct passes; fastest #[16, 8, 8, 8, 8] 544.400 us; slowest is 2.194 times that
+        ops  regret 1 1.893  regret 4 1.453  rank  0.375  cost 0.000 ms
+    ops+mem  regret 1 1.893  regret 4 1.440  rank  0.205  cost 0.000 ms
+     passes  regret 1 1.000  regret 4 1.000  rank  0.956  cost 82.153 ms
+   one look  regret 1 1.024  regret 4 1.024  rank  0.952  cost 123.197 ms
+2^17: 491 plans, 83 distinct passes; fastest #[16, 2, 8, 8, 8, 8] 1276.773 us; slowest is 2.133 times that
+        ops  regret 1 1.355  regret 4 1.355  rank  0.411  cost 0.000 ms
+    ops+mem  regret 1 1.781  regret 4 1.765  rank  0.281  cost 0.000 ms
+     passes  regret 1 1.008  regret 4 1.008  rank  0.959  cost 248.220 ms
+   one look  regret 1 1.008  regret 4 1.008  rank  0.986  cost 2064.198 ms
+2^18: 351 plans, 84 distinct passes; fastest #[16, 4, 8, 8, 8, 8] 2870.366 us; slowest is 2.116 times that
+        ops  regret 1 1.395  regret 4 1.395  rank  0.300  cost 0.000 ms
+    ops+mem  regret 1 1.795  regret 4 1.701  rank  0.143  cost 0.000 ms
+     passes  regret 1 1.000  regret 4 1.000  rank  0.992  cost 579.235 ms
+   one look  regret 1 1.000  regret 4 1.000  rank  0.987  cost 3487.929 ms
+2^19: 221 plans, 79 distinct passes; fastest #[16, 8, 8, 8, 8, 8] 6340.625 us; slowest is 2.078 times that
+        ops  regret 1 1.820  regret 4 1.616  rank  0.271  cost 0.000 ms
+    ops+mem  regret 1 1.820  regret 4 1.616  rank  0.103  cost 0.000 ms
+     passes  regret 1 1.000  regret 4 1.000  rank  0.990  cost 1161.881 ms
+   one look  regret 1 1.018  regret 4 1.000  rank  0.948  cost 5146.520 ms
+2^20: 121 plans, 69 distinct passes; fastest #[16, 16, 8, 8, 8, 8] 18565.966 us; slowest is 2.978 times that
+        ops  regret 1 2.542  regret 4 1.699  rank  0.249  cost 0.000 ms
+    ops+mem  regret 1 2.542  regret 4 1.699  rank  0.018  cost 0.000 ms
+     passes  regret 1 1.000  regret 4 1.000  rank  0.938  cost 2509.206 ms
+   one look  regret 1 1.000  regret 4 1.000  rank  0.800  cost 12526.001 ms
+all 11 sizes: geometric mean of regret 1 and regret 4, worst regret 4, mean rank
+        ops  1.515  1.297  1.699  0.455
+    ops+mem  1.669  1.396  1.765  0.327
+     passes  1.013  1.004  1.024  0.969
+   one look  1.008  1.005  1.024  0.920

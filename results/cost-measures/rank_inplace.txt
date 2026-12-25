@@ -1,0 +1,18 @@
+whole small transforms (147 kernels): geometric mean, worst
+  timed inside plans               1.005  1.169
+  timed alone                      1.008  1.238
+  M1/instructions                  1.060  1.212
+  M3 port bound                    1.051  1.179
+  M4 micro-operations (allocator)  1.051  1.179
+  M5 simulated cycles              1.032  1.271
+  M6 chain                         1.052  1.179
+  average variant                  1.060  1.204
+passes of larger transforms (121 kernels): geometric mean, worst
+  timed inside plans               1.001  1.008
+  timed alone                      1.016  1.169
+  M1/instructions                  1.021  1.108
+  M3 port bound                    1.017  1.095
+  M4 micro-operations (allocator)  1.017  1.095
+  M5 simulated cycles              1.026  1.301
+  M6 chain                         1.019  1.095
+  average variant                  1.042  1.256

@@ -126,13 +126,32 @@ def fmt (x : Float) : String :=
 
 def pad (w : Nat) (s : String) : String := "".pushn ' ' (w - s.length) ++ s
 
+/-- `Plan.make?` for many plans of one size, which computes every twiddle table once instead of
+once per plan and pass; the tables are the same by definition (`refTw`). -/
+unsafe def plansU (N : Nat) (rss : List (Array Nat)) : Array Plan := Id.run do
+  let tab := Trig.cosSin2PiTable N
+  let mut memo : Std.HashMap (Nat × Nat) FloatArray := {}
+  let mut out := #[]
+  for rs in rss do
+    if h : validPlan N rs = true then
+      let mut tws : Array FloatArray := #[]
+      for t in [0:rs.size] do
+        let key := (rs.getD t 1, passNs rs t)
+        let tw := memo.getD key ⟨#[]⟩
+        let tw := if tw.size > 0 then tw else ⟨(passTwiddles tab true N key.1 key.2).data⟩
+        memo := memo.insert key tw
+        tws := tws.push tw
+      out := out.push { fwd := true, N, rs, tws, ofs := ⟨(leafOffsets N rs).map (·.toFloat)⟩, valid := h, hofs := lcProof, htws := lcProof }
+  return out
+
+@[implemented_by plansU]
+opaque makePlans (N : Nat) (rss : List (Array Nat)) : Array Plan
+
 def study (k rounds : Nat) (cs : Array (Nat × Bool × Nat × Nat)) :
     IO (Array (String × Float × Float × Float × Float)) := do
   let N := 2 ^ k
   let x := zeros (2 * N)
-  let mut plans : Array Plan := #[]
-  for l in plansOf k do
-    if let some p := Plan.make? true N l.toArray then plans := plans.push p
+  let plans := makePlans N ((plansOf k).map List.toArray)
   -- the distinct passes, each timed once (4 rounds of 50 µs)
   let mut ids : Std.HashMap String Nat := {}
   let mut fs : Array (FloatArray → FloatArray) := #[]

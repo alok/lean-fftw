@@ -178,4 +178,96 @@ Every forward kernel (268) in 32 variants plus the allocator's own choice, timed
 Tried and dropped: 2 MB pages for the plan and the arrays (no measurable effect), random operand
 orders, the simulator as the allocator's criterion, orders from kernels timed alone.
 
-@HELD
+## Held-out sizes: before and after
+
+Median over new processes that plan afresh, 95 % intervals from resampling the rounds
+(`tools/costlab/ab.py`). "Before" is commit `9e0c50a`.
+
+| N | time before (µs) | new planner (µs) | new planner + orders (µs) | after / before | 95 % | planning before (ms) | after (ms) |
+|---:|---:|---:|---:|---:|---|---:|---:|
+| 1200 | 1.49 | 1.50 | 1.44 | 0.966 | [0.960, 0.980] | 652 | 69 |
+| 2048 | 2.63 | 2.56 | 2.59 | 0.985 | [0.974, 1.043] | 217 | 38 |
+| 2520 | 3.84 | 3.84 | 3.72 | 0.969 | [0.961, 0.997] | 1,000 | 137 |
+| 6000 | 10.7 | 10.7 | 10.5 | 0.982 | [0.980, 1.001] | 1,460 | 137 |
+| 14400 | 25.8 | 25.5 | 25.2 | 0.977 | [0.967, 0.999] | 10,800 | 331 |
+| 16384 | 31.6 | 29.6 | 29.3 | 0.928 | [0.923, 0.936] | 386 | 103 |
+| 40320 | 91.5 | 94.1 | 94.9 | 1.037 | [1.009, 1.065] | 40,290 | 1,030 |
+| 100000 | 407 | 404 | 404 | 0.992 | [0.969, 1.016] | 9,400 | 881 |
+| 131072 | 474 | 487 | 484 | 1.022 | [1.006, 1.046] | 3,900 | 463 |
+| 524288 | 2,360 | 2,360 | 2,380 | 1.008 | [0.935, 1.026] | 21,500 | 2,020 |
+| 1048576 | 5,320 | 5,010 | 5,120 | 0.962 | [0.904, 1.026] | 48,800 | 4,030 |
+
+| Geometric mean over the 11 held-out sizes | ratio | 95 % |
+|---|---:|---|
+| new planner / before, transform time | 0.990 | [0.981, 1.003] |
+| new planner / before, planning time | **0.092** | [0.091, 0.093] |
+| new orders / allocator's orders, transform time (first run) | 0.994 | [0.982, 1.003] |
+| **new orders / allocator's orders, transform time (deciding run)** | **0.987** | [0.984, 0.992] |
+| both / before, transform time | 0.984 | [0.975, 0.995] |
+
+* **Planner: success** by the declared rule (upper end 1.003 ≤ 1.02; planning 10.9× less time ≥ 3×).
+* **Orders: kept** by the declared rule (upper end 0.992 < 1). The gain is small and comes from the
+  sizes that are not powers of two: 2 to 4 % up to 14400, 1 % at 40320 and 100000. The powers of two
+  from 2^11 up do not change measurably.
+* **Worse than before: 40320 (+4 %) and 131072 (+2 %).** Both slipped with the new planner, not with
+  the orders. The old planner timed up to 2,800 whole plans for 40 s at 40320; the new one
+  adds up passes for 1 s and now and then settles for a plan a few per cent slower.
+* **Paying back:** planning costs as much as this many transforms, before and after: 82,000 and
+  14,700 at 2048; 440,000 and 10,900 at 40320; 9,200 and 790 at 2^20.
+
+### Against FFTW 3.3.10
+
+AVX-512 build, patient mode with wisdom made on this machine, 8 rounds. FFTW's other modes were
+not run, so this is not a protocol run.
+
+| | time / FFTW's time | 95 % |
+|---|---:|---|
+| held-out sizes (11), after | **0.870** | [0.839, 0.879] |
+| powers of two 2 … 2^18 (18), before | 0.768 | [0.756, 0.779] |
+| powers of two 2 … 2^18 (18), after | **0.750** | [0.739, 0.760] |
+| the same 18 sizes, after / before | 0.977 | [0.963, 0.991] |
+
+FFTW is still ahead at 512 (1.04) and at 100000 (1.14). Its patient planner took 75 s at 100000
+and 914 s at 2^20 without wisdom; with wisdom it plans in under 3 ms, and this engine has no
+wisdom.
+
+## The same question on the Lean-compiled backend
+
+`scripts/PassLab.lean` asks it again for `LeanFFTW/Native` (no assembly, runs anywhere): every order
+of radices 2, 4, 8 and 16 with at most one pass more than needed, 2^10 … 2^20, on this machine.
+First of three runs; the other two agree (sum of passes 1.010 and 1.013, one timing 1.009 and
+1.008).
+
+| Measure | regret 1 | regret 4 | worst regret 4 | mean rank |
+|---|---:|---:|---:|---:|
+| arithmetic operations | 1.489 | 1.279 | 1.64 | 0.46 |
+| arithmetic + memory operations | 1.640 | 1.392 | 1.80 | 0.33 |
+| **sum of separately timed passes** | **1.008** | 1.001 | 1.01 | 0.98 |
+| one quick timing of every plan | 1.009 | 1.002 | 1.02 | 0.93 |
+
+Adding up passes is as accurate as timing every plan. It costs more time up to 2^11, where there
+are few plans, and 2 to 9 times less from 2^13 on (0.25 s against 2.2 s at 2^17).
+`tools/costlab/m4.sh` repeats this on an M4 Max. It has been run on this machine only; its C code
+was compiled for the M4, not executed there.
+
+## Checks
+
+* Every block of the engine passes the proved checker: 1442 checked, 56 without a specification
+  (address arithmetic and moves), the same as before.
+* Bit for bit against `refTransform`, no mismatch: `asm_test 12` (36,896 plans), `small` (596), `stk 60`
+  (1,140), `plan 1 14`, `mixed 2 1300` and five larger sizes (1,132).
+* Twiddle table against its definition: 30 sizes up to 2^20, no difference.
+* L2 error against libbench2's multiple-precision reference, 18 sizes: at most 1.063 times the error
+  before (another plan at 1024), at most 1.05 times FFTW's.
+* @BIG
+* **Not checked:** the proofs that need Mathlib (`LeanFFTW/Proof`, the axiom audit) were not rebuilt.
+  The changed definitions they could see are `cosSinFixed` (an early exit) and a `@[csimp]` lemma for
+  `leafOffsets`; no proof names `cosSinFixed`.
+
+## Answer
+
+No measure computed from the code beats timing, and none came close enough to choose a plan or an
+instruction order. The one measure worth optimizing against is a timing in smaller pieces: time each
+distinct pass once and add up. It picks plans as well as timing them all, for about a tenth of the
+planning time. The pieces must be timed where they run: a pass timed alone on a small array says no
+more about its best instruction order than its micro-operation count does.
