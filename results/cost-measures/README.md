@@ -15,3 +15,8 @@ Emerald Rapids virtual machine, 4 cores, 2026-12-24/25. Times in ns unless noted
   commit 9e0c50a; `plan` = new planner, allocator's own orders; `new` = also the orders of
   `Choice.lean`; `iso` = orders from kernels timed alone. `heldall.txt` joins `held1.txt` and
   `heldbig.txt`; `decide.txt` is the deciding run for the kernels.
+  `fftw.txt`, `pow2.txt`: against FFTW 3.3.10 (patient, wisdom). `search-width.txt`: the planner
+  with wider searches (`K`: 200 candidates kept after interpolation; `L`: 24 timed whole; `KL`: both;
+  `C`: both and operation cut 1.5).
+* `native/`: output of `tools/costlab/m4.sh` on this machine.
+* `accuracy-*.json`: `tools/accuracy.py` (old, new, FFTW). `bigcheck.jsonl.gz`: `tools/bigcheck.py`.

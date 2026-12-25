@@ -211,7 +211,10 @@ Median over new processes that plan afresh, 95 % intervals from resampling the r
   from 2^11 up do not change measurably.
 * **Worse than before: 40320 (+4 %) and 131072 (+2 %).** Both slipped with the new planner, not with
   the orders. The old planner timed up to 2,800 whole plans for 40 s at 40320; the new one
-  adds up passes for 1 s and now and then settles for a plan a few per cent slower.
+  adds up passes for 1 s and now and then settles for a plan a few per cent slower. On six other
+  sizes with many divisors (30240 to 65520) keeping 200 instead of 48 candidates, timing 24 instead of 8
+  whole, or a looser operation cut changed the plans' time by less than 1 % either way
+  (`results/cost-measures/ab/search-width.txt`), so this is open.
 * **Paying back:** planning costs as much as this many transforms, before and after: 82,000 and
   14,700 at 2048; 440,000 and 10,900 at 40320; 9,200 and 790 at 2^20.
 
@@ -255,11 +258,16 @@ was compiled for the M4, not executed there.
 * Every block of the engine passes the proved checker: 1442 checked, 56 without a specification
   (address arithmetic and moves), the same as before.
 * Bit for bit against `refTransform`, no mismatch: `asm_test 12` (36,896 plans), `small` (596), `stk 60`
-  (1,140), `plan 1 14`, `mixed 2 1300` and five larger sizes (1,132).
+  (1,140), `plan 1 18` (with three threads from 2^14 to 2^17), `mixed 2 1300` and seven larger sizes up
+  to 100000 (1,144).
 * Twiddle table against its definition: 30 sizes up to 2^20, no difference.
-* L2 error against libbench2's multiple-precision reference, 18 sizes: at most 1.063 times the error
-  before (another plan at 1024), at most 1.05 times FFTW's.
-* @BIG
+* L2 error against libbench2's multiple-precision reference, 24 sizes: at most 1.076 times the error
+  before (another plan at 8192; the limit was 1.1), at most 1.05 times FFTW's.
+* FFTW's own test set (`tools/bigcheck.py`, libbench2 `--verify`): 50,702 of 50,702 problems pass and the
+  30 that must be rejected are rejected, as for i12. The Lean-compiled backend: 1,770 plans bit for
+  bit.
+* The orders were timed on one processor model. Whether they are the best ones on other AVX-512
+  machines is not known.
 * **Not checked:** the proofs that need Mathlib (`LeanFFTW/Proof`, the axiom audit) were not rebuilt.
   The changed definitions they could see are `cosSinFixed` (an early exit) and a `@[csimp]` lemma for
   `leafOffsets`; no proof names `cosSinFixed`.
