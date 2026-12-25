@@ -412,3 +412,5 @@ Declared, measured and scored in [COST_MEASURES.md](COST_MEASURES.md).
 * Cache blocking is searched from 2^12 on instead of 2^15.
 * Tried and not used: a simulator of the out-of-order core as the allocator's criterion, orders from
   kernels timed alone (transforms 1.5 % slower), 2 MB pages, random operand orders.
+* **Follow-up, passes of 20 and 25 points** and 32 for sizes that are not powers of two: six held-out
+  sizes from 15000 to 1000000 take 0.903 [0.892, 0.915] of the time.

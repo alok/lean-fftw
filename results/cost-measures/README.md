@@ -20,3 +20,5 @@ Emerald Rapids virtual machine, 4 cores, 2026-12-24/25. Times in ns unless noted
   `C`: both and operation cut 1.5).
 * `native/`: output of `tools/costlab/m4.sh` on this machine.
 * `accuracy-*.json`: `tools/accuracy.py` (old, new, FFTW). `bigcheck.jsonl.gz`: `tools/bigcheck.py`.
+* `ab/larger-passes-*.txt`: the follow-up on passes of 20 and 25 points (`r25`) against the state before
+  it (`new`), and against FFTW.

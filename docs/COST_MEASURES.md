@@ -233,7 +233,8 @@ not run, so this is not a protocol run.
 | powers of two 2 … 2^18 (18), after | **0.750** | [0.739, 0.760] |
 | the same 18 sizes, after / before | 0.977 | [0.963, 0.991] |
 
-FFTW is still ahead at 512 (1.04) and at 100000 (1.14). Its patient planner took 75 s at 100000
+FFTW is still ahead at 512 (1.04) and at 100000 (1.14, then 1.08 with the follow-up below). Its
+planner has a working cycle counter in this build, so patient mode does time its plans. Its patient planner took 75 s at 100000
 and 914 s at 2^20 without wisdom; with wisdom it plans in under 3 ms, and this engine has no
 wisdom.
 
@@ -309,6 +310,10 @@ the eleven sizes of the study may grow by at most a fifth.
 
 "Before" is the new planner with the new orders. On the eleven sizes of the study planning time changes
 by 1.016 [0.999, 1.029] and transform time by 0.988 [0.975, 1.000], nearly all of it from 100000.
+Against FFTW (patient, wisdom, 7 rounds) on ten sizes of this family from 10000 to 200000 the two are
+level: 1.001 [0.995, 1.014]. FFTW is ahead at 12500 (1.16), 75000 (1.10), 100000 (1.08, it was 1.14)
+and 200000 (1.26).
+
 The operation count did not suggest this change: a 25-point pass has as many operations per point as
 two 5-point passes (515 / 25 against 2 · 52 / 5). What it saves is a trip through memory, which only
 the timed passes see. The new kernels use the allocator's own orders; no variants were timed.
