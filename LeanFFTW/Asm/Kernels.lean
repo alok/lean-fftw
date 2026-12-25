@@ -1320,7 +1320,7 @@ def ditRadices : List Nat := [2, 4, 8, 16, 32]
 (`leafGFn`). -/
 def leafGRadices : List Nat := [8, 16]
 /-- Radices of the twiddled in-place passes that are not powers of two. -/
-def ditRadicesM : List Nat := [3, 5, 6, 7, 9, 10, 11, 12, 13, 15]
+def ditRadicesM : List Nat := [3, 5, 6, 7, 9, 10, 11, 12, 13, 15, 20, 25]
 
 /-- Prefetch variants of the leaf passes (`leafFn`): none, and the next outputs. -/
 def leafPrefetch : List Nat := [0, 2]

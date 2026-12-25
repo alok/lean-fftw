@@ -43,7 +43,7 @@ def mids : Array Nat := #[32, 16, 8, 4, 2]
 def firstsM : Array Nat :=
   #[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16] ++
     (bstk0Radices.filter fun R => !stkRadices.contains R).toArray
-def midsM : Array Nat := #[16, 15, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
+def midsM : Array Nat := #[32, 25, 20, 16, 15, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
 
 def isPow2 (N : Nat) : Bool := N &&& (N - 1) == 0
 def maxPass : Nat := 24

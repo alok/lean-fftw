@@ -282,3 +282,13 @@ instruction order. The one measure worth optimizing against is a timing in small
 distinct pass once and add up. It picks plans as well as timing them all, for about a tenth of the
 planning time. The pieces must be timed where they run: a pass timed alone on a small array says no
 more about its best instruction order than its micro-operation count does.
+
+## Follow-up: larger passes for sizes with many factors 5
+
+Declared before any of it was timed. FFTW was ahead at 100000 (1.14). Plans of sizes that are not
+powers of two had no later pass above 16 points, so 100000 = 2^5 · 5^5 needs five or six passes.
+Change: twiddled in-place passes of 20 and 25 points, and 32 also for these sizes.
+Development sizes 10000, 12500, 20000, 25000, 50000, 62500. Held-out sizes 15000, 40000, 75000, 200000,
+500000, 1000000, and 100000 (already looked at, so reported apart). Kept only if the upper end of the
+95 % interval of the held-out geometric mean, with against without, is below 1; planning time on
+the eleven sizes of the study may grow by at most a fifth.
