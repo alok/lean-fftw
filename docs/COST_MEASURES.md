@@ -101,6 +101,9 @@ Machine: a 4-core virtual machine on an Emerald Rapids processor (family 6, mode
 same model as the protocol run of i12. Other tenants slow about two samples in five by 1.4 to 2
 times, in bursts of 20 to 100 ms, so everything below uses interleaved rounds. Raw data and the
 scripts' outputs: `results/cost-measures/`. Code: base commit `9e0c50a`.
+The clock times written in the declared part were estimates and run up to 45 minutes ahead; the
+commit dates give the order (declaration 02:59 UTC, kernel split 03:05, frozen M5 03:06, second
+kernel study 04:02, deciding run 04:25, each before the measurement it announces).
 
 ## Which measure finds the fastest plan?
 
