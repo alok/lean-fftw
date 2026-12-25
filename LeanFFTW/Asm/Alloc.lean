@@ -54,7 +54,7 @@ structure ACfg where
   and gives it back before any other value is evicted (`0`: constants are always memory
   operands) -/
   constReg : Nat := 0
-  /-- with `sched = 1`, also try these values of `constReg` -/
+  /-- with `sched = 1`, also try these values of `constReg`; with a fixed order, use the first -/
   constAlso : List Nat := []
 
 structure AState where
@@ -613,7 +613,8 @@ def allocBlock (cfg : ACfg) (blk : VBlock) (pool : Pool) : Except String Alloc :
   let blk := blk.fold.lower.dce
   if cfg.sched ≥ 2 then
     let (ord, eager) := schedOrders.getD (cfg.sched - 2) (.listed, false)
-    return ← allocBlock1 cfg (blk.schedule ord eager) pool
+    return ← allocBlock1 { cfg with constReg := cfg.constAlso.headD cfg.constReg }
+      (blk.schedule ord eager) pool
   let mut best ← allocBlock1 cfg blk pool
   if cfg.sched == 1 then
     for fl in (cfg.foldLimit :: cfg.foldAlso).eraseDups do

@@ -1,0 +1,163 @@
+import LeanFFTW.Asm.Planner
+import LeanFFTW.Asm.Sim
+
+/-!
+Measurements behind docs/COST_MEASURES.md.
+
+* `costlab phases N`: where the planner's time goes.
+* `costlab cands N [SPACE]`: the candidate plans, one per line, with the kernels they run and
+  how often (what the code-only measures are computed from).
+* `costlab kernels [PREFIX]`: the counts and estimates of every checked block of the emitted
+  code: arithmetic, shuffles, loads, stores, port bound, simulated cycles, longest chain.
+* `costlab time N ROUNDS TMIN_US SEED [SPACE [KEEP]]`: reference times of the candidates: random
+  order, all on the same arrays; after the first round only the fastest `KEEP` per cent are
+  timed again. One line per candidate: `label | time per round …` in ns.
+
+`SPACE` is `plain` (what the planner enumerates) or `full` (also cache blocking and prefetch of
+the in-place plans).
+-/
+
+open LeanFFTW LeanFFTW.Asm LeanFFTW.Asm.Planner
+
+def zeros (n : Nat) : FloatArray := Id.run do
+  let mut a := FloatArray.emptyWithCapacity n
+  for _ in [0:n] do a := a.push 0.0
+  return a
+
+def label (c : Cand) : String :=
+  s!"{modeTag c.mode}:{"x".intercalate (c.rs.toList.map toString)}:{c.T}:{c.Q}:{c.pf}"
+
+/-- Kernels a plan runs: name, its integer parameters, and how often it is called. -/
+partial def calls (mult : Nat) : PNode → List (String × List Int × Nat)
+  | .kern fn args => [(fn, args.toList.map (fun | .imm v => v | .blob _ => -1), mult)]
+  | .loop n _ _ _ _ ch _ => ch.toList.flatMap (calls (mult * n))
+  | .copyIn _ _ ch => calls mult ch
+
+/-- The candidate space. Blocking is tried on plans with at most one pass more than the
+fewest. -/
+def space (N : Nat) (full : Bool) : Array Cand := Id.run do
+  let cs := raceOrder N true (enumerate N)
+  if !full || N < 2 ^ 15 then return cs
+  let smin := cs.foldl (fun m c => min m c.rs.size) 99
+  let mut out := cs
+  for c in cs do
+    if c.mode != .inplace || c.rs.size > smin + 1 then continue
+    out := out.push { c with pf := 2 }
+    for T in [1:c.rs.size] do
+      for Q in [0, 128, 512] do
+        out := out.push { c with T, Q }
+        out := out.push { c with T, Q, pf := 2 }
+  return out
+
+structure Rng where
+  s : UInt64
+
+def Rng.next (r : Rng) : Nat × Rng :=
+  let x := r.s ^^^ (r.s <<< 13); let x := x ^^^ (x >>> 7); let x := x ^^^ (x <<< 17)
+  (x.toNat, ⟨x⟩)
+
+def shuffle (a : Array Nat) (r : Rng) : Array Nat × Rng := Id.run do
+  let mut a := a; let mut r := r
+  for i in [0:a.size] do
+    let (x, r') := r.next; r := r'
+    let j := i + x % (a.size - i)
+    let u := a[i]!; let v := a[j]!
+    a := (a.set! i v).set! j u
+  return (a, r)
+
+def phases (N : Nat) : IO UInt32 := do
+  let inp := zeros (2 * N + 8)
+  let out := zeros (2 * N + 16)
+  let ia := (addr inp + 63) / 64 * 64
+  let oa := (addr out + 63) / 64 * 64
+  let t0 ← IO.monoNanosNow
+  let base := baseTable N true
+  if base.size == 0 then return 1
+  let t1 ← IO.monoNanosNow
+  let cs := raceOrder N true (enumerate N)
+  if cs.size == 0 then return 1
+  let t2 ← IO.monoNanosNow
+  let mut tb := 0; let mut tt := 0; let mut n := 0
+  let mut best : Float := 1e30
+  for c in cs do
+    let a ← IO.monoNanosNow
+    let some p ← build N true false base c | continue
+    let b ← IO.monoNanosNow
+    let t ← timePlan p ia oa 5 2e-4 (raceCut * best)
+    let d ← IO.monoNanosNow
+    if t < best then best := t
+    tb := tb + (b - a); tt := tt + (d - b); n := n + 1
+  let ms (x : Nat) : Float := (x.toFloat / 1e6)
+  IO.println s!"N={N} base table {ms (t1 - t0)} ms, enumerate+order {ms (t2 - t1)} ms, {n} plans: build {ms tb} ms, time {ms tt} ms, best {best * 1e9} ns"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
+def candsMain (N : Nat) (full : Bool) : IO UInt32 := do
+  let base := baseTable N true
+  for c in space N full do
+    let some src := mkPlan N true c.rs c.mode c.T c.Q false base false c.pf | continue
+    let ks := (calls 1 src.root).map fun (f, as, m) => s!"{f}({",".intercalate (as.map toString)})*{m}"
+    IO.println s!"{N} {label c} {" ".intercalate ks}"
+  return 0
+
+def timeMain (N rounds : Nat) (tmin : Float) (seed : Nat) (full : Bool) (keep : Nat) : IO UInt32 := do
+  let base := baseTable N true
+  let cs := space N full
+  let inp := zeros (2 * N + 1024)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  let mut ts : Array (Array Float) := cs.map fun _ => #[]
+  let mut rng : Rng := ⟨UInt64.ofNat (seed * 7919 + 88172645463325252)⟩
+  let mut alive := Array.range cs.size
+  for r in [0:rounds] do
+    let (ord, rng') := shuffle alive rng
+    rng := rng'
+    for i in ord do
+      let c := cs[i]!
+      let some p ← build N true false base c | continue
+      let t ← timePlan p ia oa 3 tmin
+      ts := ts.modify i (·.push (t * 1e9))
+    if r == 0 then
+      alive := (alive.filter fun i => ts[i]!.size > 0).qsort fun a b => ts[a]![0]! < ts[b]![0]!
+      alive := alive.extract 0 (max 8 (alive.size * keep / 100))
+  for i in [0:cs.size] do
+    if ts[i]!.size > 0 then
+      IO.println s!"{N} {label cs[i]!} {" ".intercalate (ts[i]!.toList.map toString)}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
+def kernels (pre : String) : IO UInt32 := do
+  match engineFile (only := (·.startsWith pre)) with
+  | .error e => IO.eprintln e; return 1
+  | .ok f =>
+      for fn in f.fns do
+        for (_, w, is) in fn.blocks do
+          let p := portsOf is.toList
+          IO.println s!"{fn.name} {w.lanes} {is.size} {p.fp} {p.shuf} {p.load} {p.store} {p.bound} {(Sim.cycles8 is).toFloat / 8} {Sim.chain is}"
+      return 0
+
+/-- `emit OUT PREFIX [RULE]`: only the functions whose names start with `PREFIX`, without the
+function table, with generator options `RULE` (`GenOpts.rules`); prints their measures. -/
+def emitMain (out pre : String) (rules : List String) : IO UInt32 := do
+  match engineFile (GenOpts.rules rules) (·.startsWith pre) with
+  | .error e => IO.eprintln e; return 1
+  | .ok f =>
+      let f := { f with extra := #[], fns := f.fns.filter (·.name.startsWith pre) }
+      IO.FS.writeFile out f.print
+      for fn in f.fns do
+        for (_, w, is) in fn.blocks do
+          let p := portsOf is.toList
+          IO.println s!"{fn.name} {w.lanes} {is.size} {p.fp} {p.shuf} {p.load} {p.store} {p.bound} {(Sim.cycles8 is).toFloat / 8} {Sim.chain is}"
+      return 0
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["phases", n] => phases n.toNat!
+  | "cands" :: n :: sp => candsMain n.toNat! (sp.head? == some "full")
+  | "kernels" :: pre => kernels (pre.headD "")
+  | "emit" :: out :: pre :: rules => emitMain out pre rules
+  | "time" :: n :: r :: us :: seed :: rest =>
+      timeMain n.toNat! r.toNat! (us.toNat!.toFloat * 1e-6) seed.toNat! (rest.head? == some "full")
+        ((rest.getD 1 "100").toNat!)
+  | _ => IO.eprintln "usage: see scripts/CostLab.lean"; return 1

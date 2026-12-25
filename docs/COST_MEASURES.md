@@ -68,3 +68,10 @@ registers or not (32 per kernel), each through the proved checker. Development k
 `dit` 8, 16, 12, 7; `ditlast` 16, 9; `leaf` 16. **Held-out kernels:** `dit` 32, 4, 15, 13;
 `ditlast` 8, 32, 5; `leaf` 8, 32. Score of a measure on a kernel: time of the variant it likes
 best over the time of the fastest variant (regret), and Spearman over the 32 variants.
+
+### Frozen after the development kernels, 03:50 UTC, before the held-out ones
+
+M5 is `Sim.cycles8 / 8 + stores / 100`, ties by instruction count (`LeanFFTW/Asm/Sim.lean`;
+port, latency and window parameters are published values, only the weight of the stores was
+chosen, and any weight from 0.005 to 0.02 gives the same development picks). M4, the
+allocator's criterion today, is the number of micro-operations, ties by instruction count.
