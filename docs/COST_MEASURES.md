@@ -85,3 +85,10 @@ exclude all held-out sizes, and `LeanFFTW/Asm/Choice.lean` takes a variant only 
 in each of two runs. The test is the one declared above: held-out transform time, new kernels
 against the allocator's choice, both with the new planner; keep the choices only if the upper
 end of the 95 % interval is below 1. Reported next to it: the choices from kernels timed alone.
+
+### Deciding run for the kernels, 04:26 UTC, declared before it started
+
+The first held-out run (5 to 10 rounds, three processes at a time) gave new / allocator's kernels
+0.994 [0.982, 1.003] over the 11 sizes: undecided by the rule above. One longer run decides:
+20 rounds, only these two builds, the three largest sizes one process at a time. Its interval
+is the one that counts, and there is no further run.
