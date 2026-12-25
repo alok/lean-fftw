@@ -366,7 +366,7 @@ def bflyLit : List (Nat × Nat × Nat) × List (Nat × Nat × Nat) :=
    [
     (2, 8, 10), (3, 20, 16), (4, 28, 22), (5, 52, 28), (6, 56, 34), (7, 90, 40),
     (8, 80, 46), (9, 118, 52), (10, 128, 58), (11, 190, 64), (12, 140, 70), (13, 252, 76),
-    (15, 224, 88), (16, 208, 94), (32, 512, 190)])
+    (15, 224, 88), (16, 208, 94), (20, 300, 118), (25, 515, 148), (32, 512, 190)])
 
 -- the numbers above are the counts of the generated kernels
 #guard [(false, bflyLit.1), (true, bflyLit.2)].all fun (tw, l) => l.all fun (R, a, m) =>

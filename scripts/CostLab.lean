@@ -7,6 +7,7 @@ Measurements behind docs/COST_MEASURES.md.
 * `costlab phases N`: where the planner's time goes.
 * `costlab cands N [SPACE]`: the candidate plans, one per line, with the kernels they run and
   how often (what the code-only measures are computed from).
+* `costlab align N ROUNDS`: what arrays that do not start on a cache line cost.
 * `costlab kernels [PREFIX]`: the counts and estimates of every checked block of the emitted
   code: arithmetic, shuffles, loads, stores, port bound, simulated cycles, longest chain.
 * `costlab time N ROUNDS TMIN_US SEED [SPACE [KEEP]]`: reference times of the candidates: random
@@ -368,9 +369,36 @@ def variantsMain (dir fn : String) (extra : Nat) : IO UInt32 := do
         IO.println s!"{tag} {n} {p.fp} {p.shuf} {p.load} {p.store} {b} {cy.toFloat / 8} {ch}"
   return 0
 
+/-- `align N ROUNDS`: the planner's plan (made on arrays that start on a cache line) on arrays that
+start `d` bytes after one, for `d = 0, 8, …, 56`, the input, the output, or both moved; and the plan
+the planner makes on arrays moved by 8. Minimum over the rounds, ns, as multiples of `d = 0`. -/
+def alignMain (N rounds : Nat) : IO UInt32 := do
+  let inp := zeros (2 * N + 2048)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  let some (p, c) ← planMeasure N true ia oa (← effortFromEnv) | return 1
+  let some (p8, c8) ← planMeasure N true (ia + 8) (oa + 8) (← effortFromEnv) | return 1
+  let mut runs : Array (String × Plan × USize × USize) := #[("own plan at 8", p8, ia + 8, oa + 8)]
+  for d in [0, 8, 16, 32, 48] do
+    runs := (runs.push (s!"in {d}", p, ia + d, oa)).push (s!"out {d}", p, ia, oa + d)
+    runs := runs.push (s!"both {d}", p, ia + d, oa + d)
+  let mut ts : Array Float := runs.map fun _ => 1e30
+  for _ in [0:rounds] do
+    for i in [0:runs.size] do
+      let (_, q, a, b) := runs[i]!
+      let t ← timePlan q a b 3 3e-5
+      if t < ts[i]! then ts := ts.set! i t
+  let t0 := ts[1]!
+  IO.println s!"{N} {label c} {t0 * 1e9} ns; planned at 8: {label c8}"
+  for i in [0:runs.size] do IO.println s!"  {runs[i]!.1}: {ts[i]! / t0}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["phases", n] => phases n.toNat!
+  | ["align", n, r] => alignMain n.toNat! r.toNat!
   | ["plan", n, k] => planOnly n.toNat! k.toNat!
   | ["drift", n, k] => drift n.toNat! k.toNat!
   | "ab" :: n :: r :: ls => abMain n.toNat! r.toNat! ls

@@ -292,3 +292,48 @@ Development sizes 10000, 12500, 20000, 25000, 50000, 62500. Held-out sizes 15000
 500000, 1000000, and 100000 (already looked at, so reported apart). Kept only if the upper end of the
 95 % interval of the held-out geometric mean, with against without, is below 1; planning time on
 the eleven sizes of the study may grow by at most a fifth.
+
+### Result: kept
+
+| N | before (µs) | with larger passes (µs) | ratio | 95 % |
+|---:|---:|---:|---:|---|
+| 15000 | 32.1 | 30.0 | 0.935 | [0.931, 0.938] |
+| 40000 | 92.7 | 89.3 | 0.964 | [0.947, 0.988] |
+| 75000 | 286 | 262 | 0.918 | [0.901, 0.942] |
+| 200000 | 993 | 940 | 0.946 | [0.916, 0.996] |
+| 500000 | 3,105 | 2,640 | 0.850 | [0.799, 0.889] |
+| 1000000 | 6,565 | 5,360 | 0.816 | [0.789, 0.835] |
+| **geometric mean, 6 held-out sizes** | | | **0.903** | [0.892, 0.915] |
+| 100000 (seen before) | 405 | 386 | 0.951 | [0.911, 0.986] |
+| development sizes (6) | | | 0.936 | [0.933, 0.942] |
+
+"Before" is the new planner with the new orders. On the eleven sizes of the study planning time changes
+by 1.016 [0.999, 1.029] and transform time by 0.988 [0.975, 1.000], nearly all of it from 100000.
+The operation count did not suggest this change: a 25-point pass has as many operations per point as
+two 5-point passes (515 / 25 against 2 · 52 / 5). What it saves is a trip through memory, which only
+the timed passes see. The new kernels use the allocator's own orders; no variants were timed.
+
+## Follow-up: arrays that do not start on a cache line
+
+A lead from a separate session on an M4 Max: elements that straddle a page boundary are
+expensive there, and a Lean `FloatArray` starts at 8 bytes modulo 16. `costlab align N 30` measures the
+cost here: the plan made for arrays on a 64-byte boundary, run on arrays moved by 8 to 48 bytes.
+
+| N | input moved | output moved | both moved | both, planned for those arrays |
+|---:|---:|---:|---:|---:|
+| 16 | 1.01 to 1.50 | 0.94 to 1.50 | 1.00 | 1.00 |
+| 256 | 1.16 | 1.26 | 1.08 | 1.08 |
+| 1024 | 1.06 | 1.19 | 1.21 | 1.14 |
+| 4096 | 1.05 to 1.06 | 1.19 to 1.23 | 1.18 to 1.19 | 1.19 |
+| 16384 | 1.03 | 1.47 | 1.46 | 1.32 |
+| 65536 | 1.01 | 1.53 | 1.54 | 1.25 |
+| 262144 | 1.05 | 1.45 | 1.51 | 1.33 |
+
+* **An output array off a 64-byte boundary costs 20 to 50 % from 1024 up**, because the in-place
+  schedule works in the output and every one of its 64-byte loads and stores then crosses a line. It
+  hardly matters how far the array is moved.
+* The planner measures on the caller's arrays, so it adapts and wins back up to half of the loss. It
+  must be given the arrays that will be used.
+* This is a larger effect than all instruction orders together. Nothing was changed for it: the cure
+  is an aligned output array, or a plan that works in its own aligned buffer when the output is
+  not aligned, which was not tried. FFTW's loss was not measured.
