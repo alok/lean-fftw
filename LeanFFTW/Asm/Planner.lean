@@ -410,6 +410,18 @@ def manyParts : Nat := 300
 def samplesPerKind : Nat := 4
 def keepCoarse : Nat := 48
 
+/-- Can the plan be cache-blocked? `inplacePlan` needs leaf places of the form that `leafFn`
+assumes: the last radix a multiple of 8, or 4 after an even one. (A wrong answer costs time only:
+`inplacePlan` checks the places themselves.) -/
+def Cand.blockable (c : Cand) : Bool :=
+  let R := c.rs.back?.getD 1
+  c.mode == .inplace && leafRadices.contains (c.rs[0]?.getD 1) &&
+    (R % 8 == 0 || (R == 4 && c.rs.size ≥ 3 && c.rs[c.rs.size - 2]! % 2 == 0))
+
+/-- Blockable plans of a size that is not a power of two whose cache-blocked variants are looked
+at besides those of the leaders. -/
+def blockLeads : Nat := 6
+
 /-- The candidates with the smallest interpolated sums, and the times measured on the way. -/
 def coarse (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USize)
     (st : PartTimes) (cs : Array Cand) : IO (PartTimes × Array Cand) := do
@@ -437,7 +449,10 @@ def coarse (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USize)
         let hi := (known.filter (·.1 ≥ x))[0]?.getD known.back!
         let y := if hi.1 ≤ lo.1 then lo.2 else lo.2 + (hi.2 - lo.2) * (x - lo.1) / (hi.1 - lo.1)
         est := { est with t := est.t.insert k (y * it.toFloat) }
-  return (st, est.lead N keepCoarse cs)
+  let keep := est.lead N keepCoarse cs
+  let more := (est.lead N (2 * blockLeads) (cs.filter (·.blockable))).filter fun c =>
+    !(keep.any fun d => d.rs == c.rs && d.mode == c.mode)
+  return (st, keep ++ more)
 
 /-- How hard the planner searches. -/
 inductive Effort where
@@ -510,7 +525,10 @@ def searchParts (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : US
   logCands N fwd "sum" (st.lead N cands.size cands)
   if N ≥ blockFrom then
     let mut more : Array Cand := #[]
-    for c in top do
+    let extra := if isPow2 N then #[] else
+      (st.lead N blockLeads (cands.filter (·.blockable))).filter fun c =>
+        !(top.any fun d => d.rs == c.rs && d.mode == c.mode)
+    for c in top ++ extra do
       if c.mode != .inplace then continue
       let s := c.rs.size
       more := more.push { c with pf := 2 }
