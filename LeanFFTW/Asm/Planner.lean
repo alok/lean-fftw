@@ -494,6 +494,11 @@ def measureAll (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USi
 cache-blocked variants are looked at. -/
 def leads : Nat := 8
 
+/-- From this size on, the variants with cache blocking are looked at. (The race looks at them
+from `2^15` on; at `2^13` they already save a tenth, by keeping the first passes in the
+first-level cache.) -/
+def blockFrom : Nat := 2 ^ 12
+
 /-- The search by parts: the leaders, timed whole, fastest first. -/
 def searchParts (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : USize) :
     IO (Array Cand) := do
@@ -503,7 +508,7 @@ def searchParts (N : Nat) (fwd inplace : Bool) (base : FloatArray) (inp out : US
   let mut st ← timeParts N fwd inplace base inp out st0 cands
   let mut top := st.lead N leads cands
   logCands N fwd "sum" (st.lead N cands.size cands)
-  if N ≥ 2 ^ 15 then
+  if N ≥ blockFrom then
     let mut more : Array Cand := #[]
     for c in top do
       if c.mode != .inplace then continue

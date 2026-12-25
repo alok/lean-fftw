@@ -151,6 +151,34 @@ def planOnly (N k : Nat) : IO UInt32 := do
   if inp.size + out.size == 0 then return 1
   return 0
 
+/-- `ab N ROUNDS LABEL LABEL …`: whole plans built as the planner's final ones, timed in turn: minimum,
+lower quartile and median over the rounds, in ns. -/
+def abMain (N rounds : Nat) (labels : List String) : IO UInt32 := do
+  let base := baseTable N true
+  let inp := zeros (2 * N + 1024)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  let mut ps := #[]
+  let mut names := #[]
+  for l in labels do
+    let f := l.splitOn ":"
+    let mode : Mode := match f[0]! with | "inplace" => .inplace | "blocked" => .blocked | "stockham" => .stockham | "ctwo" => .ctwo | "cfused" => .cfused | _ => .csmall
+    let c : Cand := { rs := ((f[1]!.splitOn "x").map String.toNat!).toArray, mode, T := f[2]!.toNat!, Q := f[3]!.toNat!, pf := f[4]!.toNat! }
+    let some src := mkPlan N true c.rs c.mode c.T c.Q false base false c.pf | IO.eprintln s!"no plan {l}"; return 1
+    let p ← src.build false
+    ps := ps.push p; names := names.push l
+  let mut ts : Array (Array Float) := ps.map fun _ => #[]
+  for _ in [0:rounds] do
+    for i in [0:ps.size] do
+      let t ← timePlan ps[i]! ia oa 2 1e-4
+      ts := ts.modify i (·.push (t * 1e9))
+  for i in [0:ps.size] do
+    let v := ts[i]!.qsort (· < ·)
+    IO.println s!"{N} {names[i]!} {v[0]!} {v[v.size / 4]!} {v[v.size / 2]!}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
 /-- `drift N SECONDS`: the clock and a fixed plan, over and over. -/
 def drift (N secs : Nat) : IO UInt32 := do
   let base := baseTable N true
@@ -278,6 +306,7 @@ def main (args : List String) : IO UInt32 := do
   | ["phases", n] => phases n.toNat!
   | ["plan", n, k] => planOnly n.toNat! k.toNat!
   | ["drift", n, k] => drift n.toNat! k.toNat!
+  | "ab" :: n :: r :: ls => abMain n.toNat! r.toNat! ls
   | ["where", n] => whereMain n.toNat!
   | "cands" :: n :: sp => candsMain n.toNat! (sp.head? == some "full")
   | "kernels" :: pre => kernels (pre.headD "")
