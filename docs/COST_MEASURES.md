@@ -272,9 +272,7 @@ was compiled for the M4, not executed there.
   bit.
 * The orders were timed on one processor model. Whether they are the best ones on other AVX-512
   machines is not known.
-* **Not checked:** the proofs that need Mathlib (`LeanFFTW/Proof`, the axiom audit) were not rebuilt.
-  The changed definitions they could see are `cosSinFixed` (an early exit) and a `@[csimp]` lemma for
-  `leafOffsets`; no proof names `cosSinFixed`.
+* The proofs were rebuilt later, on the final version: see the end.
 
 ## Answer
 
@@ -355,6 +353,11 @@ cost here: the plan made for arrays on a 64-byte boundary, run on arrays moved b
   1000000.
 * L2 error on seven sizes from 10000 to 100000: at most 1.013 times the error before, at most 1.05
   times FFTW's.
+* **Proofs:** `lake build LeanFFTW` with the pinned Mathlib, CSLib and FloatLib, compiled from source:
+  no error, no `sorry`. `scripts/Axioms.lean`: all 46 audited theorems use only `propext`,
+  `Classical.choice` and `Quot.sound`; so do the two new ones (`digitRevTable_eq`,
+  `leafOffsets_eq_fast`). The fast twiddle table and the choice of plans are tested, not proved, as
+  before.
 
 ### From the first commit to the last
 
