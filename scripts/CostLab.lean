@@ -117,7 +117,7 @@ def whereMain (N : Nat) : IO UInt32 := do
     let ks := c.parts N
     if ks.all seen.contains then continue
     let t0 ← IO.monoNanosNow
-    tabs := addTables N base tabs c
+    tabs := addTables N base tabs c.tables
     if tabs.size == 1000000 then return 1
     let t1 ← IO.monoNanosNow
     let some src := srcOf N true false base tabs c | continue
@@ -129,11 +129,47 @@ def whereMain (N : Nat) : IO UInt32 := do
       if !seen.contains k then
         seen := seen.insert k; plans := plans.push (← p.build false)
     let t3 ← IO.monoNanosNow
-    for _ in [0:2] do
-      for p in plans do discard <| timeQuick p ia oa 2 1e-4
+    discard <| timeRounds plans ia oa 4 5e-5
     let t4 ← IO.monoNanosNow
     a := a + (t1 - t0); b := b + (t2 - t1); d := d + (t3 - t2); e := e + (t4 - t3)
   IO.println s!"N={N} ms: {log} parts({seen.size}): tables({tabs.size}) {ms 0 a} src {ms 0 b} build {ms 0 d} time {ms 0 e}"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
+/-- `plan N K`: plan `K` times (as `LF_PLANNER` says); the plans and the planning times. -/
+def planOnly (N k : Nat) : IO UInt32 := do
+  let inp := zeros (2 * N + 1024)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  for _ in [0:k] do
+    let t0 ← IO.monoNanosNow
+    let some (p, c) ← planMeasure N true ia oa (← effortFromEnv) | return 1
+    let t1 ← IO.monoNanosNow
+    let t ← timePlan p ia oa 9 1e-3
+    IO.println s!"{N} {label c} {(t1 - t0).toFloat / 1e6} ms {t * 1e9} ns"
+  if inp.size + out.size == 0 then return 1
+  return 0
+
+/-- `drift N SECONDS`: the clock and a fixed plan, over and over. -/
+def drift (N secs : Nat) : IO UInt32 := do
+  let base := baseTable N true
+  let inp := zeros (2 * N + 1024)
+  let out := zeros (2 * N + 2048)
+  let ia := (addr inp + 4095) / 4096 * 4096
+  let oa := (addr out + 4095) / 4096 * 4096 + 64
+  let some c := (enumerate N).back? | return 1
+  let some p ← build N true false base c | return 1
+  let start ← IO.monoMsNow
+  repeat
+    let a ← IO.monoNanosNow
+    calibRaw 2000
+    let b ← IO.monoNanosNow
+    let t ← timePlan p ia oa 3 2e-4
+    let now ← IO.monoMsNow
+    IO.println s!"{now - start} {(b - a).toFloat / 64000} {t * 1e9}"
+    if now - start > secs * 1000 then break
+    IO.sleep 20
   if inp.size + out.size == 0 then return 1
   return 0
 
@@ -240,6 +276,8 @@ def emitMain (out pre : String) (rules : List String) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["phases", n] => phases n.toNat!
+  | ["plan", n, k] => planOnly n.toNat! k.toNat!
+  | ["drift", n, k] => drift n.toNat! k.toNat!
   | ["where", n] => whereMain n.toNat!
   | "cands" :: n :: sp => candsMain n.toNat! (sp.head? == some "full")
   | "kernels" :: pre => kernels (pre.headD "")
