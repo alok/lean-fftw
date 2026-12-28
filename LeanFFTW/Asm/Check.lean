@@ -12,13 +12,14 @@ every block of vector code they emit is *checked* (translation validation): the 
 states what the block must compute as a `Spec`, and `check` runs the emitted instructions
 symbolically and accepts only if every stored lane is the required value. `check` is proved
 sound against the model of the instructions (`LeanFFTW/Asm/Sound.lean`): an accepted block
-computes its specification on every machine state.
+computes its specification under the arithmetic, constant and separation hypotheses.
 
 ## Specifications
 
 A `Spec` is a list of *nodes* (a straight-line program over scalars: words of the initial
 memory, constants, and the kernel operations applied to earlier nodes) and, for each memory
-operand the block stores, the node each lane must hold. Specifications of the engine's
+operand the block stores, the mask and node for each lane. A masked input node includes
+the mask register and original lane before any shuffle. Specifications of the engine's
 blocks are kernels instantiated lane by lane (`SpecB.kernel`).
 
 ## The symbolic run
@@ -34,9 +35,9 @@ builds terms, so a check takes time linear in the block.
 
 Reads of the initial memory are only accepted before the first store to data memory, so the
 input may overlap the output (in-place transforms). Spill slots (operands on `rsp`) are read
-back only after a store to the same operand. The soundness theorem assumes that distinct
-operands written by the block do not overlap, and that spill slots and constants do not
-overlap the data.
+back only after a store to the same operand. The soundness theorem assumes that the
+active lanes of distinct stored operands do not overlap and that spill slots and constants
+do not overlap the data.
 -/
 
 namespace LeanFFTW.Asm
@@ -47,6 +48,8 @@ open Std LeanFFTW.Gen
 inductive SNode where
   /-- word `lane` of the operand `m` in the initial memory -/
   | inp (m : Mem) (lane : Nat)
+  /-- Input word when enabled by `k`, positive zero otherwise. -/
+  | minp (k : KReg) (m : Mem) (lane : Nat)
   | bits (b : UInt64)
   | add (a b : Nat)
   | sub (a b : Nat)
@@ -59,7 +62,7 @@ inductive SNode where
 
 /-- Every operand is an earlier node. -/
 def SNode.below (i : Nat) : SNode → Bool
-  | .inp .. | .bits _ => true
+  | .inp .. | .minp .. | .bits _ => true
   | .add a b | .sub a b | .mul a b => a < i && b < i
   | .neg a => a < i
   | .fma a b c | .fms a b c | .fnma a b c => a < i && b < i && c < i
@@ -69,6 +72,8 @@ structure Spec where
   nodes : Array SNode
   /-- for each stored operand, the node of each lane -/
   outs : List (Mem × Array Nat)
+  /-- Which lanes of each output to write. No mask means a full store. -/
+  maskOf : Mem → Option KReg := fun _ => none
   deriving Inhabited
 
 variable {α : Type}
@@ -76,6 +81,7 @@ variable {α : Type}
 /-- The value of a node, given the values `g` of the earlier nodes. -/
 def SNode.eval (M : Machine α) (ad : Mem → Int) (mem0 : Int → α) (g : Nat → α) : SNode → α
   | .inp m l => mem0 (ad m + l)
+  | .minp k m l => if M.mask k l then mem0 (ad m + l) else M.ofBits 0
   | .bits b => M.ofBits b
   | .add a b => M.A.add (g a) (g b)
   | .sub a b => M.A.sub (g a) (g b)
@@ -137,6 +143,7 @@ structure Ctx where
   consts : String → Option (Array UInt64)
   /-- the nodes a stored operand must hold -/
   outOf : Mem → Option (Array Nat)
+  maskOf : Mem → Option KReg
 
 /-- The node equal to `nd`, when the specification has one. -/
 def Ctx.look (cx : Ctx) (nd : SNode) : SVal :=
@@ -307,26 +314,38 @@ def CState.rd (cx : Ctx) (cs : CState) : VSrc → Option (Nat → SVal)
            else none
        | _ => none)
 
+/-- Match the store mask exactly and check every potential source lane, independently
+of the runtime bits. A spill must always write the entire slot. -/
+def cstore (cx : Ctx) (cs : CState) (w : W) (m : Mem) (k : Option KReg) (r : VReg) :
+    Option CState :=
+  if w = cx.w ∧ cx.maskOf m = k then
+    match m.kind with
+    | .const _ => none
+    | .frame =>
+        if k = none then some { cs with slot := (m, Lanes.ofFn (cs.regLane r.n)) :: cs.slot }
+        else none
+    | .data =>
+        match cx.outOf m with
+        | some ids =>
+            if (List.range w.lanes).all fun l =>
+                (match ids[l]? with
+                 | some i => cs.regLane r.n l = .node i
+                 | none => false)
+            then some { cs with stored := true, done := m :: cs.done }
+            else none
+        | none => none
+  else none
+
 /-- Run one instruction symbolically; `none` rejects the block. -/
 def cstep (cx : Ctx) (cs : CState) : Instr → Option CState
   | .vmov w d src =>
       if w = cx.w then (cs.rd cx src).map fun f => cs.setReg w d f else none
-  | .vstore w m r =>
-      if w = cx.w then
-        (match m.kind with
-         | .const _ => none
-         | .frame => some { cs with slot := (m, Lanes.ofFn (cs.regLane r.n)) :: cs.slot }
-         | .data =>
-             (match cx.outOf m with
-              | some ids =>
-                  if (List.range w.lanes).all fun l =>
-                      (match ids[l]? with
-                       | some i => cs.regLane r.n l = .node i
-                       | none => false)
-                  then some { cs with stored := true, done := m :: cs.done }
-                  else none
-              | none => none))
+  | .vloadz w d k m =>
+      if w = cx.w ∧ m.kind = .data ∧ cs.stored = false then
+        some (cs.setReg w d fun l => if l < w.lanes then cx.look (.minp k m l) else .junk)
       else none
+  | .vstore w m r => cstore cx cs w m none r
+  | .vstorek w m k r => cstore cx cs w m (some k) r
   | .vbin op w d s1 s2 =>
       if w = cx.w then
         (cs.rd cx s2).map fun f => cs.setReg w d (cx.sBinLane op (cs.regLane s1.n) f)
@@ -366,7 +385,8 @@ def Spec.ctx (sp : Spec) (w : W) (consts : String → Option (Array UInt64)) : C
   let idx : HashMap SNode Nat :=
     (List.range sp.nodes.size).foldl (fun m i => m.insert sp.nodes[i]! i) {}
   let outs : HashMap Mem (Array Nat) := sp.outs.foldl (fun m (c, ids) => m.insert c ids) {}
-  { w, nodes := sp.nodes, find := fun nd => idx[nd]?, consts, outOf := fun m => outs[m]? }
+  { w, nodes := sp.nodes, find := fun nd => idx[nd]?, consts, outOf := fun m => outs[m]?,
+    maskOf := sp.maskOf }
 
 /-- Accept a block: the symbolic run succeeds, every stored operand holds the nodes the
 specification names, and every operand of the specification is stored. -/
@@ -395,7 +415,7 @@ def checkWhy (consts : String → Option (Array UInt64)) (sp : Spec) (w : W) (is
     match cstep cx cs i with
     | some cs' =>
         match i with
-        | .vmov _ d _ | .vbin _ _ d _ _ | .vfma _ _ _ d _ _ | .vshufpd _ d _ _ _
+        | .vmov _ d _ | .vloadz _ d _ _ | .vbin _ _ d _ _ | .vfma _ _ _ d _ _ | .vshufpd _ d _ _ _
         | .vshuff64x2 _ d _ _ _ | .vzero d =>
             lastDef := lastDef.insert d.n (i, cs)
             -- the first instruction whose result is no value of the specification
@@ -411,7 +431,7 @@ def checkWhy (consts : String → Option (Array UInt64)) (sp : Spec) (w : W) (is
         cs := cs'
     | none =>
         let detail : String := match i with
-          | .vstore _ m r =>
+          | .vstore _ m r | .vstorek _ m _ r =>
               let d : String := match lastDef[r.n]? with
                 | some (j, c) =>
                     let ops : String := match j with

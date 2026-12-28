@@ -86,8 +86,8 @@ def param (i : Nat) : KM Gpr := do
   ins (.mov r (.mem (Mem.b .rdi (8 * i))))
   return r
 
-def block {α : Type} (w : W) (body : BlockM α) (spec : Option Spec := none) : KM α :=
-  liftM (m := FnM) (FnM.block w body spec)
+def block {α : Type} (w : W) (spec : Spec) (body : BlockM α) : KM α :=
+  liftM (m := FnM) (FnM.block w spec body)
 
 def repeatDown (ctr : Gpr) (body : KM Unit) : KM Unit := do
   let l ← liftM (m := FnM) FnM.freshLabel
@@ -318,7 +318,7 @@ def leafFn (R : Nat) (fwd : Bool) (pf : Nat := 0) : KM Unit := do
       for r in [0:R] do
         KM.ins (.prefetch 1 (rin.mem r 128))
         KM.ins (.prefetch 1 (rin.mem r 192))
-    KM.block .z (spec := some (leafSpec k R (fun r d => rin.mem r d) lane)) do
+    KM.block .z (leafSpec k R (fun r d => rin.mem r d) lane) do
       let mut inp : Array VId := #[]
       for r in [0:R] do
         let lo ← BlockM.load (rin.mem r 0)
@@ -363,7 +363,7 @@ def leafGFn (R : Nat) (fwd : Bool) : KM Unit := do
       KM.ins (.mov obs[l]! (.mem (Mem.b gt (8 * l))))
       KM.ins (.add obs[l]! (.mem sOut))
     KM.ins (.add gt (.imm 64))
-    KM.block .z (spec := some (leafSpec k R (fun r d => rin.mem r d) lane)) do
+    KM.block .z (leafSpec k R (fun r d => rin.mem r d) lane) do
       let mut inp : Array VId := #[]
       for r in [0:R] do
         let lo ← BlockM.load (rin.mem r 0)
@@ -407,7 +407,7 @@ def ditFn (R : Nat) (fwd last : Bool) : KM Unit := do
     KM.ins (.mov t (.reg tw0))
     KM.ins (.mov q (.reg nq))
     KM.repeatDown q do
-      KM.block .z (spec := some (ditSpec k R last (fun r d => rw.mem r d) (fun d => Mem.b t d))) do
+      KM.block .z (ditSpec k R last (fun r d => rw.mem r d) (fun d => Mem.b t d)) do
         let mut inp : Array VId := #[]
         for r in [0:R] do
           inp := inp.push (← BlockM.load (rw.mem r 0))
@@ -437,18 +437,23 @@ beyond the last multiple of 8 run as one iteration with masked loads and stores.
 def stkName (R : Nat) (fwd : Bool) : String := s!"lfa_stk_r{R}_{dirTag fwd}"
 def stk0Name (R : Nat) (fwd : Bool) : String := s!"lfa_stk0_r{R}_{dirTag fwd}"
 
-/-- What a full block of a Stockham pass computes: lane `p` runs the kernel on the complex
-number `σ p` of every row (and lane `p` of the twiddles), and the results are stored
-interleaved. -/
-def stkSpec (k : Kernel) (R : Nat) (rin rout : Nat → Int → Mem) (tw : Option (Int → Mem)) : Spec :=
-  SpecB.spec do
+/-- Lane `p` runs the kernel on complex number `σ p` of every row and lane `p` of the
+twiddles. A tail zeroes inactive input words before deinterleaving. Twiddles are always
+full vectors. After interleaving, the first pass stores full vectors to its temporary
+buffer and later passes mask the stores to the destination. -/
+def stkSpec (k : Kernel) (R : Nat) (rin rout : Nat → Int → Mem) (tw : Option (Int → Mem))
+    (lmask : Option (KReg × KReg) := none) (smask : Option (KReg × KReg) := none) : Spec :=
+  let sp := SpecB.spec do
     let mut outs : Array (Array Nat) := #[]
     for p in [0:8] do
       let mut inp : Array Nat := #[]
       for r in [0:R] do
         let cell := rin r (if p % 2 == 0 then 0 else 64)
-        inp := inp.push (← SpecB.node (.inp cell (p - p % 2)))
-        inp := inp.push (← SpecB.node (.inp cell (p - p % 2 + 1)))
+        let input (l : Nat) : SNode := match lmask with
+          | none => .inp cell l
+          | some (lo, hi) => .minp (if p % 2 == 0 then lo else hi) cell l
+        inp := inp.push (← SpecB.node (input (p - p % 2)))
+        inp := inp.push (← SpecB.node (input (p - p % 2 + 1)))
       if let some t := tw then
         for r in [1:R] do
           inp := inp.push (← SpecB.node (.inp (t (128 * (r - 1))) p))
@@ -461,6 +466,12 @@ def stkSpec (k : Kernel) (R : Nat) (rin rout : Nat → Int → Mem) (tw : Option
       res := (rout r 0, (Array.range 8).map fun l => if l % 2 == 0 then re l else im (l - 1)) :: res
       res := (rout r 64, (Array.range 8).map fun l => if l % 2 == 0 then re (l + 1) else im l) :: res
     return res
+  match smask with
+  | none => sp
+  | some (lo, hi) =>
+      let masks : Std.HashMap Mem KReg := (List.range R).foldl
+        (fun acc r => (acc.insert (rout r 0) lo).insert (rout r 64) hi) {}
+      { sp with maskOf := fun m => masks[m]? }
 
 /-- The block of a Stockham pass. `lmask`, `smask`: masks of the two vectors of a row, for
 the loads and for the stores. -/
@@ -559,7 +570,7 @@ def stkFn (R : Nat) (fwd : Bool) : KM Unit := do
     KM.ins (.test q q)
     KM.ins (.jcc .e lTail)
     KM.repeatDown q do
-      KM.block .z (spec := some (stkSpec k R rowIn rowOut (some tw)))
+      KM.block .z (stkSpec k R rowIn rowOut (some tw))
         (stkBlock k R rowIn rowOut (some tw) none none)
       rin.advance (.imm 128)
       rout.advance (.imm 128)
@@ -568,7 +579,8 @@ def stkFn (R : Nat) (fwd : Bool) : KM Unit := do
     KM.ins (.mov q (.mem sTail))
     KM.ins (.test q q)
     KM.ins (.jcc .e lEnd)
-    KM.block .z (stkBlock k R rowIn rowOut (some tw) (some masks) (some masks))
+    KM.block .z (stkSpec k R rowIn rowOut (some tw) (some masks) (some masks))
+      (stkBlock k R rowIn rowOut (some tw) (some masks) (some masks))
     rin.advance (.reg q)
     rout.advance (.reg q)
     KM.ins (.label lEnd)
@@ -611,7 +623,7 @@ def stk0Fn (R : Nat) (fwd : Bool) : KM Unit := do
   KM.ins (.test q q)
   KM.ins (.jcc .e lTail)
   KM.repeatDown q do
-    KM.block .z (spec := some (stkSpec k R rowIn rowOut none)) (stkBlock k R rowIn rowOut none none none)
+    KM.block .z (stkSpec k R rowIn rowOut none) (stkBlock k R rowIn rowOut none none none)
     for m in [0:8] do copy m
     rin.advance (.imm 128)
     KM.ins (.add o (.imm (128 * R)))
@@ -619,7 +631,8 @@ def stk0Fn (R : Nat) (fwd : Bool) : KM Unit := do
   KM.ins (.mov q (.mem sTl))
   KM.ins (.test q q)
   KM.ins (.jcc .e lEnd)
-  KM.block .z (stkBlock k R rowIn rowOut none (some masks) none)
+  KM.block .z (stkSpec k R rowIn rowOut none (some masks) none)
+    (stkBlock k R rowIn rowOut none (some masks) none)
   for m in [0:8] do
     if m > 0 then
       KM.ins (.cmp q (.imm m))
@@ -743,7 +756,7 @@ def bstk0Fn (R : Nat) (fwd : Bool) : KM Unit := do
   let lEnd ← KM.freshLabel
   KM.ins (.align 16)
   KM.ins (.label lLoop)
-  KM.block .z (spec := some (bstk0Spec k R row lane)) do
+  KM.block .z (bstk0Spec k R row lane) do
     let mut inp : Array VId := #[]
     for r in [0:R] do
       let lo ← BlockM.load (row r 0)
@@ -802,7 +815,7 @@ def bstkFn (R : Nat) (fwd : Bool) : KM Unit := do
     KM.ins (.mov t (.mem sTw))
     KM.ins (.mov q (.mem sNv))
     KM.repeatDown q do
-      KM.block .z (spec := some (bstkSpec k R false rowIn rowOut tw))
+      KM.block .z (bstkSpec k R false rowIn rowOut tw)
         (bstkBlock k R false rowIn rowOut tw)
       rin.advance (.imm 128)
       rout.advance (.imm 128)
@@ -860,7 +873,7 @@ def bstkLastFn (R : Nat) (fwd : Bool) : KM Unit := do
   KM.ins (.jcc .e lFinal)
   KM.ins (.label lGo)
   KM.repeatDown cv do
-    KM.block .z (spec := some (bstkSpec k R true rowIn rowOut tw)) (bstkBlock k R true rowIn rowOut tw)
+    KM.block .z (bstkSpec k R true rowIn rowOut tw) (bstkBlock k R true rowIn rowOut tw)
     rin.advance (.imm 128)
     rout.advance (.imm 128)
     KM.ins (.add t (.imm (128 * (R - 1))))
@@ -873,7 +886,7 @@ def bstkLastFn (R : Nat) (fwd : Bool) : KM Unit := do
   KM.ins (.mov cv (.mem sC))
   KM.ins (.test cv cv)
   KM.ins (.jcc .e lEnd)
-  KM.block .z (spec := some (bstkSpec k R true rowIn rowBuf tw)) (bstkBlock k R true rowIn rowBuf tw)
+  KM.block .z (bstkSpec k R true rowIn rowBuf tw) (bstkBlock k R true rowIn rowBuf tw)
   for m in [0:8] do
     if m > 0 then
       KM.ins (.cmp cv (.imm m))
@@ -905,7 +918,7 @@ def csmallFn (N : Nat) (fwd : Bool) : KM Unit := do
       inp := inp.push (← SpecB.node (.inp (Mem.b .rsi (16 * r)) 1))
     let o ← SpecB.kernel k inp
     return (List.range N).map fun (r : Nat) => (Mem.b .rdx (16 * r), #[o[2 * r]!, o[2 * r + 1]!])
-  KM.block .x (spec := some spec) do
+  KM.block .x spec do
     let mut x : Array VId := #[]
     for r in [0:N] do x := x.push (← BlockM.load (Mem.b .rsi (16 * r)))
     let outs ← instC k 1 (x[·]!)
@@ -1001,7 +1014,7 @@ def cfusedFn (R1 R2 vlc : Nat) (fwd mem : Bool) : KM Unit := do
             res := (cell kb m, (Array.range (2 * vlc)).map fun i =>
               o[m]![2 * (kb * vlc + i / 2) + i % 2]!) :: res
         return res
-      KM.block w (spec := some spec) do
+      KM.block w spec do
         let outs ← pass1 j0
         for kb in [0:R1 / vlc] do
           let cols ← ctranspose vlc ((Array.range vlc).map fun l => outs[kb * vlc + l]!)
@@ -1010,7 +1023,7 @@ def cfusedFn (R1 R2 vlc : Nat) (fwd mem : Bool) : KM Unit := do
     for kb in [0:R1 / vlc] do
       let cell (r : Nat) : Mem := Mem.b mid (16 * (kb * vlc + r * R1))
       let spec : Spec := SpecB.spec (spec2 kb fun r c e => SpecB.node (.inp (cell r) (2 * c + e)))
-      KM.block w (spec := some spec) do
+      KM.block w spec do
         let mut x : Array VId := #[]
         for r in [0:R2] do x := x.push (← BlockM.load (cell r))
         pass2 kb (x[·]!)
@@ -1025,7 +1038,7 @@ def cfusedFn (R1 R2 vlc : Nat) (fwd mem : Bool) : KM Unit := do
         let o := o1
         res := res ++ (← spec2 kb fun r c e => pure (o[r]![2 * (kb * vlc + c) + e]!))
       return res
-    KM.block w (spec := some spec) do
+    KM.block w spec do
       let mut X : Array (Array VId) := Array.replicate (R1 / vlc) (Array.replicate R2 0)
       for j0 in j0s do
         let outs ← pass1 j0
@@ -1418,8 +1431,8 @@ def engineFile (opts : String → GenOpts := .timed)
   let pool := "\t.bss\n\t.p2align 6\nlfa_pool:\n\t.zero 256\n"
   return { f with extra := (f.extra.push tab).push pool }
 
-/-- The assembly file of the engine, with the numbers of blocks of vector code that were
-checked against a specification and that have none. -/
+/-- Assembly and the checked/unchecked block counts. Every successfully generated
+function has a checked block for each block requested. -/
 def engineAsm (opts : String → GenOpts := .timed) : Except String (String × Nat × Nat) := do
   let f ← engineFile opts
   let checked := f.fns.foldl (fun n fn => n + fn.checked) 0

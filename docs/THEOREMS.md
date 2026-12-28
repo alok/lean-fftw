@@ -135,6 +135,18 @@ with weights gives its cost. The planner ranks candidates by these counts.
 | `cost_stockhamQ` | for every oracle, `FreeM.cost oracle (EngineQ.weight W) (stockhamQ …) = stockhamCost W fwd N rs`, the closed-form count (`Gen/OpCount.lean`) the planner computes |
 | `stockhamQ_dft_and_cost` | over the reals with exact twiddles, the same program computes the DFT **and** costs `stockhamCost W fwd N rs` |
 
+### Vector blocks and tail masks (`Asm/Sound.lean`, `Asm/Plan.lean`)
+
+The block results assume `Machine.Lawful`, a matching constant pool and `Sep`.
+They hold for any fixed mask bits. [TRUST.md](TRUST.md) describes what remains
+outside the model.
+
+| Theorem | Statement |
+|---|---|
+| `check_sound` | An accepted block computes the specified value at each active output lane. |
+| `check_preserves` | Words outside active output lanes and spill slots retain their original values. |
+| `tailMask_spec` | For lane `l < 8`, the two mask bits computed by `tailMask t` select precisely `l < 2*t` and `8+l < 2*t`, respectively. |
+
 ### The cost of the emitted code (`Proof/Ports.lean`)
 
 A block of emitted instructions is a query program whose only query is "run this

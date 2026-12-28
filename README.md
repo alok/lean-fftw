@@ -65,8 +65,10 @@ source of the test harness; Lean FFTW never links or calls it.
     0.945 ulp ([docs/REPRODUCTION.md](docs/REPRODUCTION.md));
   * the in-place schedule the fast engine runs equals the Stockham schedule for every
     arithmetic, and the Lean-compiled backend equals the binary64 reference;
-  * the checker that accepts every block of emitted vector code is sound: an accepted block
-    computes its specification on every machine state (`check_sound`);
+  * the checker accepts all 1,506 generated vector blocks, including all 56 masked
+    Stockham tails. Under the instruction model's hypotheses, each active output
+    lane has the specified value (`check_sound`), and memory outside active outputs
+    and spill slots is unchanged (`check_preserves`);
   * the planner's operation counts are the query costs of a CSLib program that is also
     proved to compute the DFT;
   * every block of emitted code has a lower bound on its running time, proved for every
@@ -91,12 +93,16 @@ plan tree are Lean as well. The earlier engine (600 lines of hand-written C arou
 lines of C kernels printed by Lean, compiled by gcc) was removed once the assembly engine was
 at least as fast at every size measured; it is in the history up to commit `7cc9489`.
 
-Nothing in the vectorizer, scheduler or register allocator is trusted. Every block of vector
-code they emit is checked against a specification derived from the proved kernels, by a
-checker whose soundness is a theorem (`check_sound`): an accepted block computes its
-specification on every machine state, in exact arithmetic and in binary64. The generator
-refuses to write a block that fails. This has already paid for itself: the checker caught a
-register-allocator bug (a spill slot released one instruction early) that no test had hit.
+Every vector block emitted by the vectorizer, scheduler and register allocator must
+carry a specification derived from the proved kernels. The generator checks the
+allocated instructions and refuses to emit the assembly if any block fails. This
+caught a register-allocator bug that tests missed. A spill slot was released one
+instruction early in the size-35 kernel.
+
+The proof covers the block's instructions for arbitrary fixed mask bits. The planner's
+two tail masks enable exactly the words of the remaining complex numbers
+(`tailMask_spec`). Passing those bits to the right registers, computing addresses and
+assembling the code are outside the block proof. See [TRUST.md](docs/TRUST.md).
 
 The code is about 15,200 lines of hand-written Lean (5,400 in the assembly engine, 4,800 of
 proofs). The only C left in the repository is
@@ -183,6 +189,8 @@ lake env lean scripts/Axioms.lean            # axiom audit
 LEAN=<lean-4.35.0 dir> OUT=build FFTW_SRC=<fftw-3.3.10 tree> scripts/build.sh
 build/asm_test 12                            # every plan of the powers of two, bit for bit
 build/asm_test small                         # direct and two-pass kernels
+build/asm_test masks                         # check all 56 tails and reject mask mutations
+build/asm_test stk-tails                     # all tail lengths, both directions and placements
 build/asm_test stk 120                       # Stockham and blocked schedules, mixed radices
 build/asm_test mixed 2 1000 4725 50000       # the planner's choice at every 13-smooth size
 build/bench-lean -s ocf1024                  # libbench2 speed run
