@@ -360,10 +360,10 @@ removed once the assembly engine was at least as fast at every size measured.
 
 * **Instruction DSL, vector IR, register allocator** in Lean; output is GNU assembler text
   and `as` is the only external tool.
-* **Translation validation with a proved checker.** Every block is checked against a
-  specification instantiated from the proved kernels; `check_sound` says an accepted block
-  computes its specification on every machine state. 1,398 of 1,454 blocks are checked
-  (1,442 of 1,498 at i12; the 56 masked blocks have no specification yet). The checker caught an allocator bug (a spill
+* **Translation validation with a proved checker.** At i11 the checker validated 1,398
+  of 1,454 blocks against specifications instantiated from the proved kernels. At i12
+  it checked 1,442 of 1,498. Both versions omitted the 56 masked tails, which the
+  [current checker](TRUST.md) covers. The checker caught an allocator bug (a spill
   slot released one instruction early) that no test had hit.
 * **Schedules:** direct kernels for N ≤ 63, fused and two-pass kernels up to 256, the
   in-place schedule for powers of two, Stockham and blocked Stockham passes for mixed

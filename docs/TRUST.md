@@ -15,7 +15,7 @@ This is the path every benchmark size takes, primary and secondary.
 | 4 | `refTransform` (Lean `Float`) | the exact DFT, within an explicit bound | **proved** (`refTransform_error`, `refTransform_error_depth`), under the stated hypotheses (finite values, constant accuracy κ, twiddle accuracy τ) |
 | 5 | Lean `Float` semantics | IEEE binary64 round-to-nearest-even | **proved** on the Lean side: Lean 4.35 defines `Float` operations through `Float.Model`, and `floatArith_stdModel` reads them through FloatLib's binary64 model |
 | 6 | compiled `Float` code | Lean's `Float` definitions | **trusted**: Lean compiles `Float` operations to C `double` via `@[extern]`; this relies on the C compiler and the CPU implementing IEEE binary64 |
-| 7 | each block of vector code in the assembly engine (`LeanFFTW/Asm`) | its specification: the kernel of links 2–4, instantiated lane by lane | **checked by a checker proved sound** (`check_sound`), for 1,442 of 1,498 blocks; the other 56 (masked blocks) are tested only |
+| 7 | each block of vector code in the assembly engine (`LeanFFTW/Asm`) | its specification: the kernel of links 2–4, instantiated lane by lane | **all 1,506 blocks checked**, including 56 masked tails (`check_sound`, `check_preserves`) |
 | 8 | the assembly engine as a whole | `refTransform` with the same radices | **tested bit for bit** (below) |
 
 The library contains no C. The engine is AVX-512 assembly written by Lean, and Lean also
@@ -28,29 +28,40 @@ on 2026-11-10.)
 The vectorizer, the scheduler of each block and the register allocator are ordinary
 unverified Lean programs. What makes their output trustworthy is that it is checked:
 
-* For each block the generator states a `Spec`: for every memory operand the block stores,
-  the scalar each lane must hold, as a straight-line program over the words of the initial
-  memory. The specifications are the proved kernels (`butterflyK` and its relatives)
-  instantiated once per lane, plus the layout (which complex number sits in which lane).
-* `check` runs the emitted instructions symbolically, including the loads, the
-  deinterleaving and transposition shuffles, the spills and the stores, and accepts only if
-  every stored lane is the required value. `gen_asm` refuses to write an engine with a
-  rejected block.
-* `check_sound` (`Asm/Sound.lean`, no `sorry`, standard axioms) proves that an accepted
-  block, run in the instruction model of `Asm/Sem.lean` from any machine state, leaves the
-  specified value in every specified lane. It holds for every lawful arithmetic, so for
-  binary64 with the same rounding at every operation: an accepted block is bit-identical to
-  the kernel, not merely close. Its memory hypotheses (`Sep`) are that distinct operands
-  written by a block do not overlap and that spill slots and constants do not overlap the
-  data; reads may overlap writes, as in an in-place transform.
+* Every vector block requires a `Spec`. It gives a straight-line program over input
+  words, its output lanes and the mask register, if any, for each destination.
+  The generator instantiates the proved kernels with a layout for each lane.
+* `check` symbolically executes the allocated instructions, including shuffles,
+  spills and stores. It checks the identity of the mask register and the source
+  value of every potentially active lane. Generation stops on a failed check.
+* `check_sound` proves that every active output lane holds its specified value.
+  `check_preserves` proves that every word outside the union of active outputs and
+  spill slots keeps its initial value. Both results use the instruction model in
+  `Asm/Sem.lean`, the arithmetic laws in `Machine.Lawful`, the constant pool contents
+  and the memory hypotheses in `Sep`. Different output operands must have disjoint
+  active lanes. Data reads may overlap data writes for in-place transforms.
+  Reads and writes of different kinds (data, spill, constant) require separation.
+
+The 56 tails cover 14 radices, two directions and two kinds of pass. In both passes
+a masked load supplies positive zero for disabled words before deinterleaving.
+The first pass writes full vectors to a temporary buffer. Later passes read full
+twiddle vectors and mask the interleaved stores to the destination. For a short
+row, the nominal span of one store can reach into the next row. An inactive lane
+of the first row can therefore be an active lane of the second.
+
+The block theorems quantify over all fixed mask bits. `tailMask_spec` in
+`Asm/Plan.lean` proves that the bits computed for a tail of length `t` enable
+precisely the first `2 * t` words across the two vectors. `asm_test masks` checks
+the model against those lengths and rejects 420 changes to the generated tails,
+including swapped masks, full stores in place of masked ones and missing stores.
 
 The checker has caught a real bug: the register allocator released a dying value's spill
 slot one instruction early, in the size-35 kernel. No test had failed.
 
 What link 7 does **not** cover, and link 8 has to:
 
-* the 56 masked blocks (tail iterations with masked loads and stores), which have no
-  specification yet;
+* passing the right tail length and mask values through the plan records and
+  integer setup instructions to `k1` and `k2`, and copying the first pass's buffer;
 * the layout part of each specification (that lane `q` of operand `m` is the right complex
   number) and the `Sep` hypotheses for the addresses the engine actually uses;
 * everything outside the vector blocks: loop counters and pointer arithmetic, the plan tree
@@ -66,6 +77,9 @@ for word, in both directions, in place and out of place:
 * `asm_test K`: every radix sequence of every N = 2^6 … 2^K, with and without cache blocking
   and prefetching (`asm_test 10`: 7,424 plans run);
 * `asm_test small`: the direct and two-pass kernels (596 plans);
+* `asm_test stk-tails` exercises all seven nonempty remainders for each pass,
+  radix, direction and placement (784 runs). It checks all 24 guard words after
+  the output for unintended writes.
 * `asm_test stk MAXN`: the Stockham and blocked schedules over mixed radices (3,408 runs
   to 120);
 * `asm_test plan LO HI` and `asm_test mixed LO HI [N…]`: the plan the planner actually

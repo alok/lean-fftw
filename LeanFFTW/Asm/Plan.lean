@@ -430,6 +430,14 @@ def stkTwiddles (base : FloatArray) (N R ns : Nat)
 def tailMask (tl : Nat) : Int × Int :=
   ((2 ^ (min (2 * tl) 8) - 1 : Nat), (2 ^ (max (2 * tl) 8 - 8) - 1 : Nat))
 
+/-- The two mask registers enable exactly the first `2 * tl` words of the row.
+Each complex value contributes a real and an imaginary word. -/
+theorem tailMask_spec (tl l : Nat) (hl : l < 8) :
+    ((tailMask tl).1.toNat.testBit l = true ↔ l < 2 * tl) ∧
+    ((tailMask tl).2.toNat.testBit l = true ↔ 8 + l < 2 * tl) := by
+  simp only [tailMask, Int.toNat_natCast, Nat.testBit_two_pow_sub_one, decide_eq_true_eq]
+  omega
+
 /-- The plan of the Stockham schedule for the radices `rs` (any product). The passes
 alternate between two buffers; the first reads `in` and the last writes `out`, so
 `in == out` is allowed. -/

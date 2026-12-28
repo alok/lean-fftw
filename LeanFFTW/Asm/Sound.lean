@@ -8,12 +8,13 @@ import LeanFFTW.Asm.Check
 
 `check_sound`: if `check` accepts a block of instructions for a specification, then running
 the instructions (`run`, the model of `LeanFFTW/Asm/Sem.lean`) from any machine state leaves,
-in every lane of every operand the specification lists, the value of the node the
-specification names, computed on the initial memory. This holds for every lawful machine
-arithmetic, in particular the exact one and binary64.
+in every active lane of every operand the specification lists, the value of the node the
+specification names, computed on the initial memory. `check_preserves` shows that
+all other words outside spill slots remain unchanged. These results hold for all
+fixed mask values and arithmetic satisfying `Machine.Lawful`.
 
 The assumptions about memory are stated in `Sep`: operands written by the block that are
-written differently do not overlap, and an operand that is written does not overlap an
+distinct have disjoint active lanes, and an operand that is written does not overlap an
 operand of another kind that is read (spill slots, data, constants). Data that is read may
 overlap data that is written, as in an in-place transform.
 -/
@@ -33,7 +34,7 @@ variable (M : Machine α) (ad : Mem → Int) (mem0 : Int → α)
 theorem SNode.eval_congr {nd : SNode} {i : Nat} (hb : nd.below i = true) {g g' : Nat → α}
     (h : ∀ j, j < i → g j = g' j) : nd.eval M ad mem0 g = nd.eval M ad mem0 g' := by
   cases nd with
-  | inp m l => rfl
+  | inp m l | minp _ m l => rfl
   | bits b => rfl
   | add a b | sub a b | mul a b =>
       simp only [SNode.below, Bool.and_eq_true, decide_eq_true_eq] at hb
@@ -412,24 +413,26 @@ theorem W.lanes_pos (w : W) : 0 < w.lanes := by cases w <;> decide
 
 theorem W.lanes_le (w : W) : w.lanes ≤ 8 := by cases w <;> decide
 
-theorem setMem_hit (s : MState α) (w : W) (a : Int) (f : Nat → α) {l : Nat} (h : l < w.lanes) :
-    (s.setMem w a f).mem (a + l) = f l := by
-  simp only [MState.setMem]
-  have h1 : a ≤ a + (l : Int) ∧ a + (l : Int) < a + (w.lanes : Int) := by omega
-  simp only [h1, and_self, ↓reduceIte]
-  congr 1
-  omega
+theorem setMem_hit (s : MState α) (w : W) (a : Int) (f : Nat → α) (active : Nat → Bool)
+    {l : Nat} (h : l < w.lanes) (ha : active l = true) :
+    (s.setMem w a f active).mem (a + l) = f l := by
+  have he : (a + (l : Int) - a).toNat = l := by omega
+  have hlo : a ≤ a + (l : Int) := by omega
+  have hhi : a + (l : Int) < a + w.lanes := by omega
+  simp [MState.setMem, he, hlo, hhi, ha]
 
-theorem setMem_miss (s : MState α) (w : W) (a : Int) (f : Nat → α) {x : Int}
-    (h : ∀ l : Nat, l < w.lanes → x ≠ a + l) : (s.setMem w a f).mem x = s.mem x := by
+theorem setMem_miss (s : MState α) (w : W) (a : Int) (f : Nat → α) (active : Nat → Bool) {x : Int}
+    (h : ∀ l : Nat, l < w.lanes → active l = true → x ≠ a + l) :
+    (s.setMem w a f active).mem x = s.mem x := by
   simp only [MState.setMem]
-  have h1 : ¬(a ≤ x ∧ x < a + (w.lanes : Int)) := fun ⟨h1, h2⟩ =>
-    h (x - a).toNat (by omega) (by omega)
-  simp only [h1, ↓reduceIte]
+  split
+  · rename_i hx
+    exact False.elim (h (x - a).toNat (by omega) hx.2.2 (by omega))
+  · rfl
 
 /-- The operand an instruction stores to. -/
 def Instr.wr : Instr → Option Mem
-  | .vstore _ m _ => some m
+  | .vstore _ m _ | .vstorek _ m _ _ => some m
   | _ => none
 
 /-- The memory operand of a source. -/
@@ -440,6 +443,7 @@ def VSrc.mem? : VSrc → Option Mem
 
 /-- The memory operand an instruction reads. -/
 def Instr.rdm : Instr → Option Mem
+  | .vloadz _ _ _ m => some m
   | .vmov _ _ s | .vbin _ _ _ _ s | .vfma _ _ _ _ _ s | .vshufpd _ _ _ s _
   | .vshuff64x2 _ _ _ s _ => s.mem?
   | _ => none
@@ -447,18 +451,23 @@ def Instr.rdm : Instr → Option Mem
 /-- What the theorem assumes about the addresses of the operands of a block (`ad` gives
 the word number of an operand; an operand covers `w.lanes` words).
 
-* Two different operands the block stores to do not overlap.
+* Different destinations have disjoint active lanes. Short rows may overlap
+  in their nominal vector spans since a masked-off lane writes nothing.
 * An operand the block stores to does not overlap an operand of another kind (data, spill
   slot, constant) that it reads.
 
 An operand of data that is read may overlap one that is stored: transforms in place. -/
-structure Sep (ad : Mem → Int) (w : W) (is : List Instr) : Prop where
+structure Sep (ad : Mem → Int) (w : W) (is : List Instr) (active : Mem → Nat → Bool) : Prop where
   wr_wr : ∀ i ∈ is, ∀ j ∈ is, ∀ m m', i.wr = some m → j.wr = some m' → m ≠ m' →
-    ∀ l l' : Nat, l < w.lanes → l' < w.lanes → ad m + l ≠ ad m' + l'
+    ∀ l l' : Nat, l < w.lanes → l' < w.lanes →
+      active m l = true → active m' l' = true → ad m + l ≠ ad m' + l'
   wr_rd : ∀ i ∈ is, ∀ j ∈ is, ∀ m m', i.wr = some m → j.rdm = some m' → m.kind ≠ m'.kind →
     ∀ l l' : Nat, l < w.lanes → l' < w.lanes → ad m + l ≠ ad m' + l'
 
 /-! ## The symbolic state agrees with the machine -/
+
+def Ctx.active (cx : Ctx) (M : Machine α) (m : Mem) : Nat → Bool :=
+  M.active (cx.maskOf m)
 
 theorem Lanes.get_ofFn (f : Nat → SVal) (l : Nat) :
     (Lanes.ofFn f).get l = if l < 8 then f l else .junk := by
@@ -492,20 +501,23 @@ describes the machine state `s`. -/
 structure Inv (pre : List Instr) (cs : CState) (s : MState α) : Prop where
   /-- registers -/
   reg : ∀ n l, Agree M ad mem0 cx (cs.regLane n l) (s.reg n l)
-  /-- only spill slots and data were stored to -/
-  kinds : ∀ i ∈ pre, ∀ m, i.wr = some m → m.kind = .frame ∨ m.kind = .data
+  /-- Stores can only target a spill slot or a declared output. -/
+  kinds : ∀ i ∈ pre, ∀ m, i.wr = some m →
+    m.kind = .frame ∨ (m.kind = .data ∧ ∃ ids, cx.outOf m = some ids)
   /-- before the first store to data, only spill slots were stored to -/
   early : cs.stored = false → ∀ i ∈ pre, ∀ m, i.wr = some m → m.kind = .frame
   /-- spill slots -/
   frame : ∀ m v, lookupSlot cs.slot m = some v →
     m.kind = .frame ∧ (∃ i ∈ pre, i.wr = some m) ∧
-    ∀ l, l < cx.w.lanes → Agree M ad mem0 cx (v.get l) (s.mem (ad m + l))
+    ∀ l, l < cx.w.lanes → cx.active M m l = true ∧ Agree M ad mem0 cx (v.get l) (s.mem (ad m + l))
   /-- stored data -/
   out : ∀ m ∈ cs.done, m.kind = .data ∧ (∃ i ∈ pre, i.wr = some m) ∧
     ∃ ids, cx.outOf m = some ids ∧
-      ∀ l, l < cx.w.lanes → ∃ i, ids[l]? = some i ∧ s.mem (ad m + l) = cx.val M ad mem0 i
+      ∀ l, l < cx.w.lanes → cx.active M m l = true →
+        ∃ i, ids[l]? = some i ∧ s.mem (ad m + l) = cx.val M ad mem0 i
   /-- the rest of memory -/
-  rest : ∀ x, (∀ i ∈ pre, ∀ m, i.wr = some m → ∀ l : Nat, l < cx.w.lanes → x ≠ ad m + l) →
+  rest : ∀ x, (∀ i ∈ pre, ∀ m, i.wr = some m →
+    ∀ l : Nat, l < cx.w.lanes → cx.active M m l = true → x ≠ ad m + l) →
     s.mem x = mem0 x
 
 variable {M ad mem0 cx}
@@ -521,17 +533,17 @@ theorem Inv.init (s0 : MState α) : Inv M ad s0.mem cx [] {} s0 where
 variable {is pre : List Instr} {cs : CState} {s : MState α}
 
 /-- A word of an operand that is read and whose kind was never stored to is unchanged. -/
-theorem Inv.unchanged (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
+theorem Inv.unchanged (hsep : Sep ad cx.w is (cx.active M)) (hpre : ∀ j ∈ pre, j ∈ is)
     (inv : Inv M ad mem0 cx pre cs s) {m : Mem} (hr : ∃ j ∈ is, j.rdm = some m)
     (hk : ∀ i ∈ pre, ∀ m', i.wr = some m' → m'.kind ≠ m.kind) {l : Nat} (hl : l < cx.w.lanes) :
     s.mem (ad m + l) = mem0 (ad m + l) := by
   apply inv.rest
-  intro i hi m' hw l' hl' e
+  intro i hi m' hw l' hl' _ e
   obtain ⟨j, hj, hjr⟩ := hr
   exact hsep.wr_rd i (hpre i hi) j hj m' m hw hjr (hk i hi m' hw) l' l hl' hl e.symm
 
 /-- Reading a source. -/
-theorem rd_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
+theorem rd_sound (hsep : Sep ad cx.w is (cx.active M)) (hpre : ∀ j ∈ pre, j ∈ is)
     (hc : ∀ lab bs, cx.consts lab = some bs → ∀ (l : Nat) b, bs[l]? = some b →
       mem0 (ad (Mem.rip lab) + l) = M.ofBits b)
     (inv : Inv M ad mem0 cx pre cs s) {src : VSrc} {f : Nat → SVal} (h : cs.rd cx src = some f)
@@ -561,7 +573,7 @@ theorem rd_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
                 · rename_i b hb
                   show s.mem (ad m + l) = M.ofBits b
                   rw [inv.unchanged hsep hpre (hr m rfl) (fun i hi m' hw e => by
-                    rcases inv.kinds i hi m' hw with h' | h' <;> rw [h', hk] at e <;> cases e) hl,
+                    rcases inv.kinds i hi m' hw with h' | ⟨h', _⟩ <;> rw [h', hk] at e <;> cases e) hl,
                     hm]
                   exact hc lab bs hcs l b hb
                 · trivial
@@ -576,7 +588,7 @@ theorem rd_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
             intro l
             show Agree M ad mem0 cx (if l < cx.w.lanes then _ else _) _
             split
-            · rename_i hl; exact (inv.frame m v hs).2.2 l hl
+            · rename_i hl; exact ((inv.frame m v hs).2.2 l hl).2
             · trivial
       · rename_i hk
         split at h
@@ -610,7 +622,7 @@ theorem rd_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
               · rename_i b hb
                 show s.mem (ad m) = M.ofBits b
                 have h0 := inv.unchanged hsep hpre (hr m rfl) (fun i hi m' hw e => by
-                  rcases inv.kinds i hi m' hw with h' | h' <;> rw [h', hk] at e <;> cases e)
+                  rcases inv.kinds i hi m' hw with h' | ⟨h', _⟩ <;> rw [h', hk] at e <;> cases e)
                   (W.lanes_pos cx.w)
                 have h1 := hc lab bs hcs 0 b hb
                 simp only [Int.natCast_zero, Int.add_zero] at h0 h1
@@ -657,27 +669,28 @@ theorem Inv.setReg (inv : Inv M ad mem0 cx pre cs s) {i : Instr} (hi : i.wr = no
     exact inv.rest x fun j hj m hw => hx j (List.mem_append_left _ hj) m hw
 
 /-- A store. -/
-theorem Inv.store (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is) {m : Mem} {r : VReg}
-    (hi : Instr.vstore cx.w m r ∈ is) (inv : Inv M ad mem0 cx pre cs s) {cs' : CState}
-    (hreg : cs'.reg = cs.reg) (hk : m.kind = .frame ∨ m.kind = .data)
+theorem Inv.store (hsep : Sep ad cx.w is (cx.active M)) (hpre : ∀ j ∈ pre, j ∈ is) {m : Mem} {r : VReg}
+    (ins : Instr) (hi : ins ∈ is) (hwr : ins.wr = some m) (inv : Inv M ad mem0 cx pre cs s) {cs' : CState}
+    (hreg : cs'.reg = cs.reg) (hk : m.kind = .frame ∨ (m.kind = .data ∧ ∃ ids, cx.outOf m = some ids))
     (hearly : cs'.stored = false → cs.stored = false ∧ m.kind = .frame)
     (hframe : ∀ m' v, lookupSlot cs'.slot m' = some v →
       (m' ≠ m ∧ lookupSlot cs.slot m' = some v) ∨
-      (m' = m ∧ m.kind = .frame ∧
+      (m' = m ∧ m.kind = .frame ∧ cx.maskOf m = none ∧
         ∀ l, l < cx.w.lanes → Agree M ad mem0 cx (v.get l) (s.reg r.n l)))
     (hout : ∀ m' ∈ cs'.done, (m' ≠ m ∧ m' ∈ cs.done) ∨
       (m' = m ∧ m.kind = .data ∧ ∃ ids, cx.outOf m = some ids ∧
         ∀ l, l < cx.w.lanes → ∃ i, ids[l]? = some i ∧ s.reg r.n l = cx.val M ad mem0 i)) :
-    Inv M ad mem0 cx (pre ++ [.vstore cx.w m r]) cs' (s.setMem cx.w (ad m) (s.reg r.n)) := by
-  -- a word of another stored operand is not touched
+    Inv M ad mem0 cx (pre ++ [ins]) cs' (s.setMem cx.w (ad m) (s.reg r.n) (cx.active M m)) := by
+  -- Active lanes of previously stored operands survive this write.
   have other : ∀ m', m' ≠ m → (∃ j ∈ pre, j.wr = some m') → ∀ l : Nat, l < cx.w.lanes →
-      (s.setMem cx.w (ad m) (s.reg r.n)).mem (ad m' + l) = s.mem (ad m' + l) := by
-    intro m' hne ⟨j, hj, hw⟩ l hl
+      cx.active M m' l = true →
+        (s.setMem cx.w (ad m) (s.reg r.n) (cx.active M m)).mem (ad m' + l) = s.mem (ad m' + l) := by
+    intro m' hne ⟨j, hj, hw⟩ l hl ha
     apply setMem_miss
-    intro l' hl' e
-    exact hsep.wr_wr _ hi j (hpre j hj) m m' rfl hw (Ne.symm hne) l' l hl' hl e.symm
-  have here : ∃ j ∈ pre ++ [Instr.vstore cx.w m r], j.wr = some m :=
-    ⟨_, List.mem_append_right _ (List.mem_singleton.2 rfl), rfl⟩
+    intro l' hl' ha' e
+    exact hsep.wr_wr _ hi j (hpre j hj) m m' hwr hw (Ne.symm hne) l' l hl' hl ha' ha e.symm
+  have here : ∃ j ∈ pre ++ [ins], j.wr = some m :=
+    ⟨_, List.mem_append_right _ (List.mem_singleton.2 rfl), hwr⟩
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro n l
     have : cs'.regLane n l = cs.regLane n l := by simp only [CState.regLane, hreg]
@@ -686,41 +699,111 @@ theorem Inv.store (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is) {m : 
   · intro j hj m' hw
     rcases mem_snoc_wr hj hw with h' | h'
     · exact inv.kinds j h' m' hw
-    · cases h'; exact hk
+    · rw [hwr] at h'; cases h'; exact hk
   · intro hst j hj m' hw
     rcases mem_snoc_wr hj hw with h' | h'
     · exact inv.early (hearly hst).1 j h' m' hw
-    · cases h'; exact (hearly hst).2
+    · rw [hwr] at h'; cases h'; exact (hearly hst).2
   · intro m' v hv
-    rcases hframe m' v hv with ⟨hne, hv'⟩ | ⟨he, hkf, ha⟩
+    rcases hframe m' v hv with ⟨hne, hv'⟩ | ⟨he, hkf, hmask, ha⟩
     · obtain ⟨h1, ⟨j, hj, hw⟩, h3⟩ := inv.frame m' v hv'
       refine ⟨h1, ⟨j, List.mem_append_left _ hj, hw⟩, fun l hl => ?_⟩
-      rw [other m' hne ⟨j, hj, hw⟩ l hl]
+      rw [other m' hne ⟨j, hj, hw⟩ l hl (h3 l hl).1]
       exact h3 l hl
     · subst he
       refine ⟨hkf, here, fun l hl => ?_⟩
-      rw [setMem_hit _ _ _ _ hl]
-      exact ha l hl
+      have hact : cx.active M m' l = true := by simp [Ctx.active, hmask, Machine.active]
+      rw [setMem_hit _ _ _ _ _ hl hact]
+      exact ⟨hact, ha l hl⟩
   · intro m' hm'
     rcases hout m' hm' with ⟨hne, hd⟩ | ⟨he, hkd, ids, hids, ha⟩
     · obtain ⟨h1, ⟨j, hj, hw⟩, ids, hids, h3⟩ := inv.out m' hd
-      refine ⟨h1, ⟨j, List.mem_append_left _ hj, hw⟩, ids, hids, fun l hl => ?_⟩
-      rw [other m' hne ⟨j, hj, hw⟩ l hl]
-      exact h3 l hl
+      refine ⟨h1, ⟨j, List.mem_append_left _ hj, hw⟩, ids, hids, fun l hl hact => ?_⟩
+      rw [other m' hne ⟨j, hj, hw⟩ l hl hact]
+      exact h3 l hl hact
     · subst he
-      refine ⟨hkd, here, ids, hids, fun l hl => ?_⟩
-      rw [setMem_hit _ _ _ _ hl]
+      refine ⟨hkd, here, ids, hids, fun l hl hact => ?_⟩
+      rw [setMem_hit _ _ _ _ _ hl hact]
       exact ha l hl
   · intro x hx
     rw [setMem_miss]
     · exact inv.rest x fun j hj m' hw => hx j (List.mem_append_left _ hj) m' hw
-    · exact hx _ (List.mem_append_right _ (List.mem_singleton.2 rfl)) m rfl
+    · exact hx _ (List.mem_append_right _ (List.mem_singleton.2 rfl)) m hwr
+
+/-- Ordinary and masked stores have the same proof once the checker has matched
+the instruction's mask to the destination and ruled out partial spills. -/
+theorem cstore_sound (hsep : Sep ad cx.w is (cx.active M)) (hpre : ∀ j ∈ pre, j ∈ is)
+    (inv : Inv M ad mem0 cx pre cs s) {i : Instr} (hi : i ∈ is) {m : Mem} (hwr : i.wr = some m)
+    {cs' : CState} {w : W} {r : VReg} {k : Option KReg}
+    (h : cstore cx cs w m k r = some cs') :
+    Inv M ad mem0 cx (pre ++ [i]) cs' (s.setMem w (ad m) (s.reg r.n) (M.active k)) := by
+  unfold cstore at h
+  split at h
+  · rename_i hw
+    obtain ⟨rfl, hmask⟩ := hw
+    subst k
+    split at h
+    · cases h
+    · rename_i hk
+      split at h
+      · rename_i hnone
+        simp only [Option.some.injEq] at h
+        subst h
+        refine inv.store (r := r) hsep hpre i hi hwr rfl (Or.inl hk) (fun hst => ⟨hst, hk⟩) ?_ ?_
+        · intro m' v hv
+          simp only [lookupSlot] at hv
+          split at hv
+          · rename_i he
+            cases hv
+            refine Or.inr ⟨he.symm, hk, hnone, fun l hl => ?_⟩
+            have h8 : l < 8 := by have := cx.w.lanes_le; omega
+            simp only [Lanes.get_ofFn, h8, ↓reduceIte]
+            exact inv.reg _ l
+          · rename_i hne
+            exact Or.inl ⟨fun e => hne e.symm, hv⟩
+        · intro m' hm'
+          refine Or.inl ⟨fun e => ?_, hm'⟩
+          have := (inv.out m' hm').1
+          rw [e, hk] at this
+          cases this
+      · cases h
+    · rename_i hk
+      split at h
+      · rename_i ids hids
+        split at h
+        · rename_i hall
+          simp only [Option.some.injEq] at h
+          subst h
+          refine inv.store (r := r) hsep hpre i hi hwr rfl (Or.inr ⟨hk, ids, hids⟩)
+            (fun hst => by cases hst) ?_ ?_
+          · intro m' v hv
+            refine Or.inl ⟨fun e => ?_, hv⟩
+            have := (inv.frame m' v hv).1
+            rw [e, hk] at this
+            cases this
+          · intro m' hm'
+            by_cases he : m' = m
+            · refine Or.inr ⟨he, hk, ids, hids, fun l hl => ?_⟩
+              have hl' := (List.all_eq_true.1 hall) l (List.mem_range.2 hl)
+              split at hl'
+              · rename_i i hil
+                refine ⟨i, hil, ?_⟩
+                have ha := inv.reg r.n l
+                rw [of_decide_eq_true hl'] at ha
+                exact ha
+              · cases hl'
+            · rcases List.mem_cons.1 hm' with h' | h'
+              · exact absurd h' he
+              · exact Or.inl ⟨he, h'⟩
+        · cases h
+      · cases h
+  · cases h
 
 variable (hM : M.Lawful)
 include hM
 
 /-- One instruction. -/
-theorem cstep_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
+theorem cstep_sound (hsep : Sep ad cx.w is (cx.active M)) (hpre : ∀ j ∈ pre, j ∈ is)
     (hc : ∀ lab bs, cx.consts lab = some bs → ∀ (l : Nat) b, bs[l]? = some b →
       mem0 (ad (Mem.rip lab) + l) = M.ofBits b)
     (inv : Inv M ad mem0 cx pre cs s) {i : Instr} (hi : i ∈ is) {cs' : CState}
@@ -806,66 +889,29 @@ theorem cstep_sound (hsep : Sep ad cx.w is) (hpre : ∀ j ∈ pre, j ∈ is)
       rw [e]
       exact inv.setReg rfl _ _ fun _ => rfl
   | vstore w m r =>
+      exact cstore_sound hsep hpre inv hi (m := m) rfl (w := w) (r := r) (k := none) h
+  | vstorek w m k r =>
+      exact cstore_sound hsep hpre inv hi (m := m) rfl (w := w) (r := r) (k := some k) h
+  | vloadz w d k m =>
       simp only [cstep] at h
       split at h
-      · rename_i hw
-        subst hw
-        split at h
-        · cases h
-        · rename_i hk
-          simp only [Option.some.injEq] at h
-          subst h
-          refine inv.store hsep hpre hi rfl (Or.inl hk) (fun hst => ⟨hst, hk⟩) ?_ ?_
-          · intro m' v hv
-            simp only [lookupSlot] at hv
-            split at hv
-            · rename_i he
-              cases hv
-              refine Or.inr ⟨he.symm, hk, fun l hl => ?_⟩
-              have h8 : l < 8 := by have := cx.w.lanes_le; omega
-              simp only [Lanes.get_ofFn, h8, ↓reduceIte]
-              exact inv.reg _ l
-            · rename_i hne
-              exact Or.inl ⟨fun e => hne e.symm, hv⟩
-          · intro m' hm'
-            refine Or.inl ⟨fun e => ?_, hm'⟩
-            have := (inv.out m' hm').1
-            rw [e, hk] at this
-            cases this
-        · rename_i hk
-          split at h
-          · rename_i ids hids
-            split at h
-            · rename_i hall
-              simp only [Option.some.injEq] at h
-              subst h
-              refine inv.store hsep hpre hi rfl (Or.inr hk) (fun hst => by cases hst) ?_ ?_
-              · intro m' v hv
-                refine Or.inl ⟨fun e => ?_, hv⟩
-                have := (inv.frame m' v hv).1
-                rw [e, hk] at this
-                cases this
-              · intro m' hm'
-                by_cases he : m' = m
-                · refine Or.inr ⟨he, hk, ids, hids, fun l hl => ?_⟩
-                  have hl' := (List.all_eq_true.1 hall) l (List.mem_range.2 hl)
-                  split at hl'
-                  · rename_i i hil
-                    refine ⟨i, hil, ?_⟩
-                    have ha := inv.reg r.n l
-                    rw [of_decide_eq_true hl'] at ha
-                    exact ha
-                  · cases hl'
-                · rcases List.mem_cons.1 hm' with h' | h'
-                  · exact absurd h' he
-                  · exact Or.inl ⟨he, h'⟩
-            · cases h
-          · cases h
+      · rename_i hg
+        obtain ⟨hw, hk, hst⟩ := hg
+        subst w
+        cases h
+        refine inv.setReg rfl _ _ fun l => ?_
+        split
+        · rename_i hl
+          apply agree_look
+          have he := inv.unchanged hsep hpre (m := m) ⟨_, hi, rfl⟩ (fun j hj n hn e => by
+            rw [inv.early hst j hj n hn, hk] at e; cases e) hl
+          simp only [SNode.eval, he]
+        · trivial
       · cases h
   | _ => simp [cstep] at h
 
 /-- A block: the symbolic run describes the machine after the block. -/
-theorem crun_sound (hsep : Sep ad cx.w is)
+theorem crun_sound (hsep : Sep ad cx.w is (cx.active M))
     (hc : ∀ lab bs, cx.consts lab = some bs → ∀ (l : Nat) b, bs[l]? = some b →
       mem0 (ad (Mem.rip lab) + l) = M.ofBits b) :
     ∀ (rest pre : List Instr) (cs cs' : CState) (s : MState α), (∀ j ∈ pre ++ rest, j ∈ is) →
@@ -893,7 +939,7 @@ end Run
 
 /-- **The checker is sound.** If `check` accepts the instructions `is` for the specification
 `sp`, then on every lawful machine, from every state `s0` whose constant pool holds the
-constants and whose operands are separated (`Sep`), the block leaves in every lane of every
+constants and whose operands are separated (`Sep`), the block leaves in every active lane of every
 operand the specification lists the value of the node the specification names, computed on
 the memory before the block. -/
 theorem check_sound (M : Machine α) (hM : M.Lawful) (ad : Mem → Int)
@@ -901,10 +947,10 @@ theorem check_sound (M : Machine α) (hM : M.Lawful) (ad : Mem → Int)
     (s0 : MState α) (hcheck : check consts sp w is = true)
     (hconst : ∀ lab bs, consts lab = some bs → ∀ (l : Nat) b, bs[l]? = some b →
       s0.mem (ad (Mem.rip lab) + l) = M.ofBits b)
-    (hsep : Sep ad w is) :
-    ∀ m ids, (m, ids) ∈ sp.outs → ∀ l, l < w.lanes →
+    (hsep : Sep ad w is (fun m => M.active (sp.maskOf m))) :
+    ∀ m ids, (m, ids) ∈ sp.outs → ∀ l, l < w.lanes → M.active (sp.maskOf m) l = true →
       ∃ i, ids[l]? = some i ∧ (run M ad is s0).mem (ad m + l) = sp.val M ad s0.mem i := by
-  intro m ids hmem l hl
+  intro m ids hmem l hl ha
   simp only [check] at hcheck
   split at hcheck
   · rename_i cs hrun
@@ -915,7 +961,52 @@ theorem check_sound (M : Machine α) (hM : M.Lawful) (ad : Mem → Int)
     obtain ⟨_, _, ids', hids', h3⟩ := inv.out m h1.1
     rw [h1.2] at hids'
     cases hids'
-    exact h3 l hl
+    exact h3 l hl ha
+  · cases hcheck
+
+/-- Building the index of outputs cannot introduce a new destination. -/
+private theorem outOf_mem (sp : Spec) (w : W) (consts : String → Option (Array UInt64))
+    (m : Mem) (ids : Array Nat) (h : (sp.ctx w consts).outOf m = some ids) :
+    ∃ vs, (m, vs) ∈ sp.outs := by
+  have aux (xs : List (Mem × Array Nat)) (acc : HashMap Mem (Array Nat))
+      (ha : acc[m]? = none)
+      (hx : (xs.foldl (fun a p => a.insert p.1 p.2) acc)[m]? = some ids) :
+      ∃ vs, (m, vs) ∈ xs := by
+    induction xs generalizing acc with
+    | nil => simp [ha] at hx
+    | cons p xs ih =>
+        by_cases he : p.1 = m
+        · exact ⟨p.2, List.mem_cons.mpr (Or.inl (by rw [← he]))⟩
+        · have hn : (acc.insert p.1 p.2)[m]? = none := by
+            simp [HashMap.getElem?_insert, he, ha]
+          obtain ⟨vs, hv⟩ := ih _ hn hx
+          exact ⟨vs, List.mem_cons_of_mem _ hv⟩
+  exact aux sp.outs {} (by simp) h
+
+/-- Outside spill slots and the union of the active output lanes, memory is unchanged.
+An inactive lane may alias an active lane of a *different* output on a short row. -/
+theorem check_preserves (M : Machine α) (hM : M.Lawful) (ad : Mem → Int)
+    (consts : String → Option (Array UInt64)) (sp : Spec) (w : W) (is : List Instr)
+    (s0 : MState α) (hcheck : check consts sp w is = true)
+    (hconst : ∀ lab bs, consts lab = some bs → ∀ (l : Nat) b, bs[l]? = some b →
+      s0.mem (ad (Mem.rip lab) + l) = M.ofBits b)
+    (hsep : Sep ad w is (fun m => M.active (sp.maskOf m))) (x : Int)
+    (hspill : ∀ i ∈ is, ∀ m, i.wr = some m → m.kind = .frame →
+      ∀ l : Nat, l < w.lanes → x ≠ ad m + l)
+    (hout : ∀ m ids, (m, ids) ∈ sp.outs → ∀ l : Nat, l < w.lanes →
+      M.active (sp.maskOf m) l = true → x ≠ ad m + l) :
+    (run M ad is s0).mem x = s0.mem x := by
+  simp only [check] at hcheck
+  split at hcheck
+  · rename_i cs hrun
+    have inv := crun_sound (cx := sp.ctx w consts) hM hsep hconst is [] {} cs s0 (by simp)
+      (Inv.init s0) hrun
+    apply inv.rest
+    intro i hi m hw l hl ha
+    rcases inv.kinds i hi m hw with hf | ⟨_, ids, hid⟩
+    · exact hspill i hi m hw hf l hl
+    · obtain ⟨vs, hv⟩ := outOf_mem sp w consts m ids hid
+      exact hout m vs hv l hl ha
   · cases hcheck
 
 end LeanFFTW.Asm

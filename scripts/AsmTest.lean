@@ -313,6 +313,121 @@ def mutateMain (stride : Nat) : IO UInt32 := do
         IO.println s!"  {k}: {n} mutants, {accepted.getD k 0} accepted"
       return if acc * 100 ≤ total then 0 else 1
 
+/-- Corrupt one instruction at a time, on both halves of each interleaved row.
+The first pass writes whole vectors to its temporary buffer. Only the later passes
+mask their stores. -/
+private def maskMutants (is : Array Instr) : Array (String × Array Instr) := Id.run do
+  let mut out := #[]
+  for kn in [1, 2] do
+    let other : KReg := ⟨3 - kn⟩
+    let mut load := false
+    let mut store := false
+    for j in [0:is.size] do
+      match is[j]! with
+      | .vloadz w r k m =>
+          if k.n == kn && !load then
+            load := true
+            out := out.push (s!"wrong k{kn} load", is.set! j (.vloadz w r other m))
+            out := out.push (s!"unmasked k{kn} load", is.set! j (.vmov w r (.mem m)))
+      | .vstorek w m k r =>
+          if k.n == kn && !store then
+            store := true
+            out := out.push (s!"wrong k{kn} store", is.set! j (.vstorek w m other r))
+            out := out.push (s!"unmasked k{kn} store", is.set! j (.vstore w m r))
+            out := out.push (s!"missing k{kn} store", is.eraseIdx! j)
+      | .vstore w m r =>
+          if kn == 1 && !store && m.base != some .rsp then
+            store := true
+            out := out.push ("masked frame store", is.set! j (.vstorek w m ⟨1⟩ r))
+      | _ => pure ()
+  return out
+
+/-- Check the planner's mask bits and the instruction model against the number of
+complex values in a row, independently of how the checker represents a lane. -/
+private def maskStepsOK : Bool := Id.run do
+  let s : MState Float := { reg := fun _ l => (l + 1).toFloat,
+                            mem := fun a => (a.toNat + 101).toFloat }
+  for t in [0:9] do
+    let (lo, hi) := tailMask t
+    let M : Machine Float := {
+      A := floatArith, ofBits := Float.ofBits, xor := fun a b => Float.ofBits (a.toBits ^^^ b.toBits)
+      mask := fun k l => (if k.n == 1 then lo else hi).toNat.testBit l }
+    for h in [0:2] do
+      let m := Mem.b .rdi (64 * h)
+      let k : KReg := ⟨h + 1⟩
+      let ad := fun (a : Mem) => a.disp / 8
+      let loaded := step M ad s (.vloadz .z ⟨0⟩ k m)
+      let stored := step M ad s (.vstorek .z m k ⟨0⟩)
+      for l in [0:8] do
+        let i := 8 * h + l
+        let wanted := if i < 2 * t then s.mem i else 0.0
+        let after := if i < 2 * t then s.reg 0 l else s.mem i
+        if (loaded.reg 0 l).toBits != wanted.toBits || (stored.mem i).toBits != after.toBits then
+          return false
+  return true
+
+/-- Check the emitted Stockham tails and demand rejection of each specific fault.
+This test does not execute any AVX-512 instructions. -/
+def masksMain : IO UInt32 := do
+  unless maskStepsOK do
+    IO.eprintln "masked loads or stores disagree with the row length"; return 1
+  let f ← IO.ofExcept (engineFile .timed (·.startsWith "lfa_stk"))
+  let consts := f.pool.consts
+  let mut first := 0
+  let mut later := 0
+  let mut rejected := 0
+  for fn in f.fns do
+    for (sp, w, is) in fn.blocks do
+      unless is.any (fun | .vloadz .. => true | _ => false) do continue
+      let initial := fn.name.startsWith "lfa_stk0_"
+      if initial then first := first + 1 else later := later + 1
+      unless check consts sp w is.toList do
+        IO.eprintln s!"{fn.name}: rejected original tail"; return 1
+      let ms := maskMutants is
+      unless ms.size == (if initial then 5 else 10) do
+        IO.eprintln s!"{fn.name}: unexpected mask coverage ({ms.size} mutants)"; return 1
+      for (fault, m) in ms do
+        if check consts sp w m.toList then
+          IO.eprintln s!"{fn.name}: accepted {fault}"; return 1
+        rejected := rejected + 1
+  IO.println s!"Stockham tails: {first} first, {later} later, {rejected} mask mutants rejected"
+  return if first == 2 * stkRadices.length && later == 2 * stkRadices.length then 0 else 1
+
+/-- Nonzero guards detect even a store of zero into an inactive lane. -/
+private def guardedOutput (N : Nat) (inplace : Bool) : FloatArray := Id.run do
+  let mut y := if inplace then randArr (2 * N) (N + 7) else zeros (2 * N)
+  for i in [0:24] do y := y.push (i + 1).toFloat
+  return y
+
+private def guardsIntact (N : Nat) (y : FloatArray) : Bool :=
+  (List.range 24).all fun i => y[2 * N + i]!.toBits == (i + 1).toFloat.toBits
+
+/-- Explicitly exercise both masked passes of every radix for tail lengths 1–7.
+The order [R,t] gives the first pass a tail of t % 8, and [t,R] gives that tail
+to the twiddled pass. Radix 9 supplies the one-butterfly remainder. -/
+def stkTailsMain : IO UInt32 := do
+  let mut n := 0
+  for r in stkRadices do
+    for t in [9, 2, 3, 4, 5, 6, 7] do
+      let N := r * t
+      for rs in [#[r,t], #[t,r]] do
+        for fwd in [true, false] do
+          let some src := stockhamPlan N fwd rs (baseTable N fwd)
+            | IO.eprintln s!"unsupported Stockham plan {rs}"; return 1
+          let plan ← src.build true
+          let x := randArr (2 * N) (N + 7)
+          let ref := refTransform fwd N rs x
+          for inplace in [false, true] do
+            let y := guardedOutput N inplace
+            plan.run (if inplace then addr y else addr x) (addr y)
+            let diff := firstDiff ⟨y.data.extract 0 (2 * N)⟩ ref
+            if diff.isSome || !guardsIntact N y then
+              IO.eprintln s!"MISMATCH rs={rs} fwd={fwd} inplace={inplace} at {diff} guards={guardsIntact N y}"
+              return 1
+            n := n + 1
+  IO.println s!"Stockham tail lengths 1–7: {n} bit-exact runs with intact guards"
+  return 0
+
 /-- Stockham plans of sizes that are not powers of two: every radix sequence of small sizes,
 and the planner's choice for larger ones, against the Lean reference, bit for bit. -/
 def stkMain (args : List String) : IO UInt32 := do
@@ -331,11 +446,10 @@ def stkMain (args : List String) : IO UInt32 := do
         let ref := refTransform fwd N c.rs x
         for inplace in [false, true] do
           n := n + 1
-          let y := if inplace then randArr (2 * N) (N + 7) else zeros (2 * N + 24)
+          let y := guardedOutput N inplace
           plan.run (if inplace then addr y else addr x) (addr y)
-          let y' : FloatArray := if inplace then y else ⟨y.data.extract 0 (2 * N)⟩
-          -- the words after the output must be untouched
-          let clean := inplace || (y[2 * N]! == 0.0 && y[2 * N + 1]! == 0.0 && y[2 * N + 23]! == 0.0)
+          let y' : FloatArray := ⟨y.data.extract 0 (2 * N)⟩
+          let clean := guardsIntact N y
           if (firstDiff y' ref).isSome || !clean then
             bad := bad + 1
             if bad ≤ 10 then IO.println s!"MISMATCH N={N} fwd={fwd} rs={c.rs.toList} inplace={inplace} at {firstDiff y' ref} clean={clean}"
@@ -358,15 +472,15 @@ def oneMain (args : List String) : IO UInt32 := do
     let x := randArr (2 * N) (N + 7)
     let ref := refTransform fwd N rs x
     for inplace in [false, true] do
-      let y := if inplace then randArr (2 * N) (N + 7) else zeros (2 * N + 24)
+      let y := guardedOutput N inplace
       -- the in-place schedule reads its input after writing, so its plan depends on the placement
       let plan ← (if mode == .inplace && inplace then do
           let some src' := mkPlan N fwd rs mode 0 0 true base | pure plan
           src'.build true
         else pure plan)
       plan.run (if inplace then addr y else addr x) (addr y)
-      let y' : FloatArray := if inplace then y else ⟨y.data.extract 0 (2 * N)⟩
-      let clean := inplace || (y[2 * N]! == 0.0 && y[2 * N + 1]! == 0.0 && y[2 * N + 23]! == 0.0)
+      let y' : FloatArray := ⟨y.data.extract 0 (2 * N)⟩
+      let clean := guardsIntact N y
       if (firstDiff y' ref).isSome || !clean then
         bad := bad + 1
         IO.println s!"MISMATCH N={N} fwd={fwd} rs={rs.toList} inplace={inplace} at {firstDiff y' ref} clean={clean}"
@@ -485,6 +599,8 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "mixed" then return ← mixedMain args.tail
   if args.head? == some "one" then return ← oneMain args.tail
   if args.head? == some "stk" then return ← stkMain args.tail
+  if args.head? == some "masks" then return ← masksMain
+  if args.head? == some "stk-tails" then return ← stkTailsMain
   if args.head? == some "mutate" then return ← mutateMain ((args.getD 1 "1").toNat!)
   if args.head? == some "plan" then return ← planMain args.tail
   if args.head? == some "time" then return ← timeMain args.tail

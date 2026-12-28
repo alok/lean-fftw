@@ -10,7 +10,7 @@ import LeanFFTW.Asm.Check
 `FnM` is a small macro-assembler monad: integer and control instructions are appended as
 they are (the author picks the general-purpose registers, as in hand-written assembly),
 and straight-line vector code is appended as blocks over virtual registers (`BlockM`),
-which `Fn.finish` passes through the register allocator.
+which `FnState.finish` allocates and checks against their specifications.
 
 ## Calling convention of generated functions
 
@@ -52,7 +52,7 @@ end BlockM
 inductive Item where
   | i (ins : Instr)
   /-- a block of vector code and what it must compute (`LeanFFTW/Asm/Check.lean`) -/
-  | blk (b : VBlock) (spec : Option Spec)
+  | blk (b : VBlock) (spec : Spec)
   deriving Inhabited
 
 structure FnState where
@@ -89,9 +89,9 @@ def save (rs : List Gpr) : FnM Unit :=
 def gslot : FnM Mem :=
   modifyGet fun s => (Mem.b .rsp (8 * s.gslots), { s with gslots := s.gslots + 1 })
 
-/-- Append a block of vector code. With a specification, the instructions emitted for the
-block are checked against it, and generation fails if the check does. -/
-def block {α : Type} (w : W) (body : BlockM α) (spec : Option Spec := none) : FnM α :=
+/-- Append a block of vector code with its required specification. Generation fails if
+the allocated instructions do not pass the checker. -/
+def block {α : Type} (w : W) (spec : Spec) (body : BlockM α) : FnM α :=
   modifyGet fun s =>
     let (a, b) := body.run { nextV := s.nextV }
     (a, { s with items := s.items.push (.blk ⟨w, b.stmts⟩ spec), nextV := b.nextV })
@@ -128,11 +128,13 @@ def regOrder (w : W) (npins : Nat) : Array VReg :=
 structure Fn where
   name : String
   instrs : Array Instr
-  /-- blocks checked against a specification, and blocks without one -/
-  checked : Nat := 0
-  unchecked : Nat := 0
-  /-- the checked blocks: specification, width, instructions (kept for the tests) -/
+  /-- Number of vector blocks requested before allocation. -/
+  blockCount : Nat := 0
+  /-- The checked blocks: specification, width, instructions (kept for the tests). -/
   blocks : Array (Spec × W × Array Instr) := #[]
+
+def Fn.checked (f : Fn) : Nat := f.blocks.size
+def Fn.unchecked (f : Fn) : Nat := f.blockCount - f.checked
 
 /-- The constants of a pool, by label. -/
 def Pool.consts (p : Pool) : String → Option (Array UInt64) :=
@@ -149,8 +151,9 @@ def FnState.finish (s : FnState) (pool : Pool) (global : Bool := true) :
   let mut body : Array Instr := #[]
   let mut nSlots := 0
   let mut dirty := false
-  let mut checked := 0
-  let mut unchecked := 0
+  let blockCount : Nat := s.items.foldl (fun n it => match it with
+    | .blk .. => n + 1
+    | .i _ => n) 0
   let mut blocks : Array (Spec × W × Array Instr) := #[]
   -- integer slots, rounded up to whole 64-byte lines
   let gBytes := 64 * ((s.gslots + 7) / 8)
@@ -163,13 +166,9 @@ def FnState.finish (s : FnState) (pool : Pool) (global : Bool := true) :
                             metric := s.metric, foldAlso := s.foldAlso, constAlso := s.constAlso }
         let a ← (allocBlock cfg b pool).mapError fun e => s!"{s.name}: {e}"
         pool := a.pool
-        match spec with
-        | some sp =>
-            unless check pool.consts sp b.w a.instrs.toList do
-              throw s!"{s.name}: a block does not compute its specification ({checkWhy pool.consts sp b.w a.instrs.toList})"
-            checked := checked + 1
-            blocks := blocks.push (sp, b.w, a.instrs)
-        | none => unchecked := unchecked + 1
+        unless check pool.consts spec b.w a.instrs.toList do
+          throw s!"{s.name}: a block does not compute its specification ({checkWhy pool.consts spec b.w a.instrs.toList})"
+        blocks := blocks.push (spec, b.w, a.instrs)
         body := body ++ a.instrs
         nSlots := max nSlots a.nSlots
         if b.w != .x && a.touched % 65536 != 0 then dirty := true
@@ -201,7 +200,9 @@ def FnState.finish (s : FnState) (pool : Pool) (global : Bool := true) :
   if hasFrame then post := post.push (.mov .rsp (.mem (Mem.b .rsp (frame - 8))))
   for r in s.saved.reverse do post := post.push (.pop r)
   post := post ++ #[.ret, .directive s!".size {s.name}, .-{s.name}"]
-  return (⟨s.name, pre ++ body ++ post, checked, unchecked, blocks⟩, pool)
+  unless blocks.size == blockCount do
+    throw s!"{s.name}: checked {blocks.size} of {blockCount} vector blocks"
+  return (⟨s.name, pre ++ body ++ post, blockCount, blocks⟩, pool)
 
 /-- An assembly file under construction. -/
 structure AsmFile where

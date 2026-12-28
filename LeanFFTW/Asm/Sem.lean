@@ -27,12 +27,19 @@ namespace LeanFFTW.Asm
 
 open LeanFFTW.Gen
 
-/-- The scalars of the machine: the arithmetic of the kernels, the scalar with a given bit
-pattern, and bitwise exclusive or. -/
+/-- Scalar arithmetic, bit operations and the mask register values at block entry. -/
 structure Machine (α : Type) where
   A : Arith α
   ofBits : UInt64 → α
   xor : α → α → α
+  /-- Mask registers are fixed during a vector block, just like the address map.
+  No assumption on their bits (even a non-prefix mask is allowed). -/
+  mask : KReg → Nat → Bool
+
+/-- An ordinary store enables every lane within its width. -/
+def Machine.active {α : Type} (M : Machine α) : Option KReg → Nat → Bool
+  | none => fun _ => true
+  | some k => M.mask k
 
 /-- Bits of `1.0`. -/
 def oneBits : UInt64 := 0x3FF0000000000000
@@ -74,9 +81,11 @@ def MState.rd (ad : Mem → Int) (s : MState α) : VSrc → Nat → α
 def MState.setReg (M : Machine α) (s : MState α) (w : W) (r : VReg) (f : Nat → α) : MState α :=
   { s with reg := fun n l => if n = r.n then (if l < w.lanes then f l else M.ofBits 0) else s.reg n l }
 
-/-- Write `w.lanes` words at word number `a`. -/
-def MState.setMem (s : MState α) (w : W) (a : Int) (f : Nat → α) : MState α :=
-  { s with mem := fun x => if a ≤ x ∧ x < a + w.lanes then f (x - a).toNat else s.mem x }
+/-- Write the enabled lanes at word number `a`, preserving every other word. -/
+def MState.setMem (s : MState α) (w : W) (a : Int) (f : Nat → α)
+    (active : Nat → Bool) : MState α :=
+  { s with mem := fun x =>
+      if a ≤ x ∧ x < a + w.lanes ∧ active (x - a).toNat then f (x - a).toNat else s.mem x }
 
 /-- One lane of a fused operation with factors `a`, `b` and addend `c`. -/
 def fmaLane (M : Machine α) (op : VFma) (l : Nat) (a b c : α) : α :=
@@ -112,13 +121,17 @@ def shuffLane (w : W) (imm : Nat) (x y : Nat → α) (l : Nat) : α :=
 
 /-- The instructions of the model. The checker rejects every other instruction. -/
 def Instr.modeled : Instr → Bool
+  | .vloadz .. | .vstorek .. => true
   | .vmov .. | .vstore .. | .vbin .. | .vfma .. | .vshufpd .. | .vshuff64x2 .. | .vzero .. => true
   | _ => false
 
 /-- Run one instruction. -/
 def step (M : Machine α) (ad : Mem → Int) (s : MState α) : Instr → MState α
   | .vmov w d src => s.setReg M w d (s.rd ad src)
-  | .vstore w m r => s.setMem w (ad m) (s.reg r.n)
+  | .vloadz w d k m =>
+      s.setReg M w d fun l => if M.mask k l then s.mem (ad m + l) else M.ofBits 0
+  | .vstore w m r => s.setMem w (ad m) (s.reg r.n) (M.active none)
+  | .vstorek w m k r => s.setMem w (ad m) (s.reg r.n) (M.active (some k))
   | .vbin op w d s1 s2 => s.setReg M w d (binLane M op (s.reg s1.n) (s.rd ad s2))
   | .vfma op form w d s2 s3 =>
       let x := s.reg d.n
